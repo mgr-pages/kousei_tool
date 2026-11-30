@@ -1,0 +1,5 @@
+{
+ "note": "test/index/make.py で作った index.xlsx × index.pdf の正解(品番はすべて架空)。誤りはない",
+ "expect": [],
+ "ok": 707
+}

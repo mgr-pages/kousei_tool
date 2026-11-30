@@ -1,0 +1,41 @@
+{
+ "note": "test/index/make.py で作った index_err.xlsx × index.pdf の正解(品番はすべて架空)",
+ "expect": [
+  {
+   "id": "X1",
+   "what": "掲載ページの違い（QXA-573：表 366・成果物 358）",
+   "rec": "field",
+   "key": "QXA-573",
+   "field": "掲載ページ",
+   "got": "358"
+  },
+  {
+   "id": "X2",
+   "what": "掲載ページの違い（XEN-660OAK/WH：表 129・成果物 29）",
+   "rec": "field",
+   "key": "XEN-660OAK/WH",
+   "field": "掲載ページ",
+   "got": "29"
+  },
+  {
+   "id": "X3",
+   "what": "品番の1字違い（表 XEN-144BR/NA・成果物 XEN-141BR/NA）",
+   "rec": "key",
+   "want": "XEN-144BR/NA",
+   "got": "XEN-141BR/NA"
+  },
+  {
+   "id": "X4",
+   "what": "表にない品番（ZYRA-321A。表から消した行）",
+   "rec": "extra",
+   "key": "ZYRA-321A"
+  },
+  {
+   "id": "X5",
+   "what": "成果物にない品番（ZYRA-999WH。表にだけ足した行）",
+   "rec": "missing",
+   "n": 1
+  }
+ ],
+ "ok": 703
+}

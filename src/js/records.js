@@ -11,9 +11,33 @@
   const variants = s => { const b = norm(s); if (!b) return []; const out = [b]; if (isNum(b) && String(+b) !== b) out.push(String(+b)); return out; };
   const shape = s => s.replace(/[A-Za-z]+/g, 'A').replace(/\d+/g, '9');
   const CODE = /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9\-_.\/#]{3,}$/;   // 品番のような値
-  const isW = c => /[0-9A-Za-z]/.test(c || '');
+  const isW = c => /[0-9A-Za-z]/.test(c || ''), kana = c => /[\u30A1-\u30FA\u30FC\uFF66-\uFF9F]/.test(c || '');
   // ページの文字の並び(桁区切りの「,」を除く)。at: 並びの位置 → 字の番号
-  const pageKey = B => { let s = ''; const at = []; B.chars.forEach((c, j) => { if ((c.k === ',' || c.k === '，') && /\d/.test((B.chars[j - 1] || {}).k || '') && /\d/.test((B.chars[j + 1] || {}).k || '')) return; s += c.k; at.push(j); }); return { s, at }; };
+  //   字の前に空白がある所・文字データのまとまりが変わり、行が違うか字の間が空く所には、区切り(空白。at は -1)を入れる
+  //   (索引のように品番のすぐ後ろにページ番号が並ぶと、区切りがないと「品番の後ろに英数字が続く」ことになり、品番が見つからなかった)
+  const pageKey = B => {
+    let s = ''; const at = [];
+    B.chars.forEach((c, j) => {
+      const p = B.chars[j - 1];
+      if ((c.k === ',' || c.k === '，') && /\d/.test((p || {}).k || '') && /\d/.test((B.chars[j + 1] || {}).k || '')) return;
+      //   (字の大きさは、文字データのまとまりの大きさ。字の形の枠は「-」などで低いので使わない。空白の印(sp)は、字の間が空いていない所にも
+      //   付くことがある(まとまりの頭の空白)ので、字の間が実際に空いている所(字の大きさの 1/4 より広い。字の枠はインクに合わせてあり、
+      //   「-」のあとなどは少し空いて見えるため)だけを区切る。縦組みのまとまりは区切らない)
+      //   行が違うかは、小さいほうの字の大きさで見る(段の頭の大きな見出しの字「J」と、そのすぐ下の小さな品番「JKW-…」を同じ行とみなし、
+      //   区切りを入れずに「JJKW-…」とつないでいた)
+      const sz = it => (B.items[it] || {}).size || 0, z = Math.max(1, sz(c.it), p ? sz(p.it) : 0), zl = p ? Math.max(1, Math.min(sz(c.it) || z, sz(p.it) || z)) : z;
+      const vert = (B.items[c.it] || {}).vert || (p && (B.items[p.it] || {}).vert);
+      if (p && s && !vert) {
+        const line = Math.abs((p.box[1] + p.box[3]) - (c.box[1] + c.box[3])) / 2 > 0.5 * zl, gap = c.box[0] - p.box[2];
+        //   同じ行で、カタカナと英数字が字1つ分より狭い空きで続く所は区切らない(カタカナの名前で始まる品番「ミント 123AB」を、表の値
+        //   「ミント123AB」(空白なし)と同じとみなす。英数字どうしではないので、区切らなくても、ほかの値の前後の見分けは変わらない)
+        const joint = !line && gap < z && ((kana(p.k) && isW(c.k)) || (isW(p.k) && kana(c.k)));
+        if (!joint && ((line && (c.sp || p.it !== c.it)) || (c.sp && gap > 0.25 * z) || (p.it !== c.it && gap > 0.3 * z))) { s += ' '; at.push(-1); }
+      }
+      s += c.k; at.push(j);
+    });
+    return { s, at };
+  };
   // 並びの中の値の位置(英数字の値は、前後に英数字が続かないもの。数値は小数の途中でないもの)
   function findAll(P, v) {
     const out = [];
@@ -27,7 +51,7 @@
     }
     return out;
   }
-  const boxAt = (P, i, n) => PC.union(P.at.slice(i, i + n).map(j => P.B.chars[j].box));
+  const boxAt = (P, i, n) => PC.union(P.at.slice(i, i + n).filter(j => j >= 0).map(j => P.B.chars[j].box));
   // 編集距離(かぎの1字違いを探す)
   function dist(a, b) {
     const m = a.length, n = b.length, d = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]);
@@ -42,7 +66,9 @@
     if (ov > 0.4 * Math.min(h, b[3] - b[1])) return true;
     return b[1] >= a[1] - 1.5 * h && b[1] <= a[3] + 4 * h && b[0] < a[2] + 12 * h && b[2] > a[0] - 12 * h;
   };
-  const gapOf = (a, b) => Math.hypot(Math.max(0, b[0] - a[2], a[0] - b[2]), 3 * Math.max(0, b[1] - a[3], a[1] - b[3]));   // 上下の離れを重く見る
+  //   かぎ a と値 b の離れ(上下の離れを重く見る)。かぎが値より右にあるときも重く見る(横組みでは値はかぎの後ろに並ぶ。列の間が詰まった
+  //   索引などで、値のすぐ右に次の列の品番があっても、その品番の値にしないように)
+  const gapOf = (a, b) => { const dx = Math.max(0, b[0] - a[2], a[0] - b[2]); return Math.hypot(a[0] >= b[2] ? 3 * dx : dx, 3 * Math.max(0, b[1] - a[3], a[1] - b[3])); };
   const rel = (a, b) => [(b[0] - a[0]) / Math.max(1, a[3] - a[1]), (b[1] - a[1]) / Math.max(1, a[3] - a[1])];   // かぎから見た位置(字の高さを単位に)
 
   // sheet: { name, cols, rows: [{ rn, cells }] }、pages: [{ q, B }] → null(この照合に向かない表) または 結果
@@ -54,15 +80,23 @@
     for (let c = 0; c < nc; c++) {
       const vals = rows.map(r => norm(r.cells[c] || '')), idx = vals.map((v, i) => i).filter(i => CODE.test(vals[i]));
       if (idx.length < 2 || new Set(idx.map(i => vals[i])).size < 0.9 * idx.length) continue;
-      // 商品の行: 品番のような値の最初の行から最後の行まで(途中の形の違う値の行も、商品の行として調べる)
-      const recs = []; for (let i = idx[0]; i <= idx[idx.length - 1]; i++) if (vals[i]) recs.push(i);
+      // 商品の行: 品番のような値の最初の行から最後の行まで(途中の形の違う値の行も、商品の行として調べる。ただし、かぎの列にだけ字があり、
+      //   品番の形でない行は、索引のアルファベット(「A」「B」…)などの区切りの行なので除く。確かめる値がなく、一致の数に入っていた)。
+      //   その範囲の前後でも、英数字・品番の記号・カタカナだけでできた、数字を含む4字以上の値(カタカナで始まる品番など)で、ほかの列にも
+      //   字がある行は商品の行とする(表の最後の行の品番がカタカナで始まり、範囲の外になって照合していなかった。漢字・かな・空白・※などを
+      //   含む値(表の下の注記など)は含めない)
+      const others = i => rows[i].cells.some((v, cc) => cc !== c && String(v ?? '').trim()), loose = v => v.length >= 4 && /\d/.test(v) && /^[A-Za-z0-9\-_.\/#\u30A1-\u30FA\u30FC\uFF66-\uFF9F]+$/.test(v);
+      const recs = []; for (let i = 0; i < rows.length; i++) if (vals[i] && (i >= idx[0] && i <= idx[idx.length - 1] ? CODE.test(vals[i]) || others(i) : loose(vals[i]) && others(i))) recs.push(i);
       const hit = idx.filter(i => PG.some(p => findAll(p, vals[i]).length)).length;
       if (hit >= 2 && (!best || hit > best.hit)) best = { c, recs, hit, vals };
     }
     if (!best) return null;
     const kc = best.c;
-    // 見出しの行: 商品の行のすぐ上で、かぎの列に字がある行
-    let hr = null; for (let i = best.recs[0] - 1; i >= 0; i--) if ((rows[i].cells[kc] || '').trim()) { hr = rows[i]; break; }
+    // 見出しの行: 商品の行のすぐ上で、かぎの列とほかの列にも字がある行(ほかの列が空の行は、索引のアルファベットなどの区切りの行なので
+    //   飛ばす)。そうした行がなければ、商品の行のすぐ上で、かぎの列に字がある行
+    let hr = null;
+    for (let i = best.recs[0] - 1; i >= 0 && !hr; i--) if ((rows[i].cells[kc] || '').trim() && rows[i].cells.some((v, c) => c !== kc && String(v ?? '').trim())) hr = rows[i];
+    if (!hr) for (let i = best.recs[0] - 1; i >= 0; i--) if ((rows[i].cells[kc] || '').trim()) { hr = rows[i]; break; }
     const label = c => (hr && String(hr.cells[c] || '').replace(/\s+/g, '').replace(/[（(]必須[)）]|[（(]※[^)）]*[)）]|\*.*$/g, '')) || sheet.cols[c] + '列';
     // 2) かぎを探す
     const R = best.recs.map(i => ({ i, row: rows[i], key: best.vals[i], anchors: [] }));
@@ -87,7 +121,11 @@
     // 3) 成果物に載る列: かぎがそのまま見つかった商品のうち、6割以上で近くに値がある列
     // ページごとのかぎの位置。値の枠 b が、かぎ a の商品のものか(近くにあり、ほかの商品のかぎのほうが近くない)
     const anchorsOn = new Map(); for (const r of R) for (const a of r.anchors) { if (!anchorsOn.has(a.p.q)) anchorsOn.set(a.p.q, []); anchorsOn.get(a.p.q).push(a); }
-    const mine = (a, b) => near(a.box, b) && !anchorsOn.get(a.p.q).some(o => o !== a && o.box !== a.box && gapOf(o.box, b) < gapOf(a.box, b));
+    //   ほかのかぎのほうが近いか: 値と同じ行(縦の中心の差が字の高さの 0.35 倍未満)にあるかぎを先にし、どちらも同じ行(どちらも違う行)なら離れで比べる
+    //   (行の間が詰まった索引では、上下の行の字の枠が少し重なり、となりの行の長い品番のほうが近く見えるため)
+    const cy = b => (b[1] + b[3]) / 2, sameLine = (k, b) => Math.abs(cy(k) - cy(b)) < 0.35 * Math.max(1, Math.min(k[3] - k[1], b[3] - b[1]));
+    const closer = (o, a, b) => (sameLine(o, b) !== sameLine(a, b) ? sameLine(o, b) : gapOf(o, b) < gapOf(a, b));
+    const mine = (a, b) => near(a.box, b) && !anchorsOn.get(a.p.q).some(o => o !== a && o.box !== a.box && closer(o.box, a.box, b));
     const nearHits = (r, v) => { const out = []; for (const a of r.anchors) for (const i of findAll(a.p, v)) { const b = boxAt(a.p, i, v.length); if (mine(a, b)) out.push({ a, i, n: v.length, box: b }); } return out; };
     const exact = R.filter(r => r.anchors.length && !r.fuzzy), fields = [];
     for (let c = 0; c < nc; c++) {
@@ -119,6 +157,26 @@
         r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got });
       }
     }
-    return { sheet, key: { c: kc, label: label(kc) }, fields, records: R, exact: exact.length, filled: filled.length, hidden };
+    //   成果物にだけある品番: 品番と同じ形(英字と数字の両方を含む形)の字の並びで、原稿の表のどの品番でもないもの。品番の見つかったページの、
+    //   見つかった品番の並ぶ範囲(まわりに字の大きさの3倍)の中だけを見る(見出し・ページ番号・仕上がりの外の情報などは拾わない)。
+    //   1字違いとして表の品番に当てたものは除く。索引・価格表のように、表がその範囲の全部を表すときに使う(analyze.js の recordPages)
+    const area = new Map();
+    for (const r of R) for (const a of r.anchors) { const h = a.box[3] - a.box[1], u = area.get(a.p.q); const b = [a.box[0] - 3 * h, a.box[1] - 3 * h, a.box[2] + 3 * h, a.box[3] + 3 * h]; area.set(a.p.q, u ? PC.union([u, b]) : b); }
+    //   (英数字と品番の記号が続く所をまるごと見る(区切り・カタカナなどで切る)。表の品番・1字違いとして当てた所に重なるものは除く。
+    //   品番の一部「QXA-72BR」(QXA-72BR/NA の頭)などを拾わないように)
+    const shapes = new Set(R.filter(r => CODE.test(r.key) && /[A-Za-z]/.test(r.key)).map(r => shape(r.key))), spans = new Map(), extras = [];
+    for (const r of R) for (const a of r.anchors) { if (!spans.has(a.p.q)) spans.set(a.p.q, []); spans.get(a.p.q).push([a.i, a.i + a.n]); }
+    for (const p of PG) {
+      const u = area.get(p.q), sp = spans.get(p.q) || [];
+      if (!u) continue;
+      for (const m of p.s.matchAll(/[A-Za-z0-9\-_.\/#]+/g)) {
+        const t = m[0], i = m.index;
+        if (!CODE.test(t) || !/[A-Za-z]/.test(t) || keys.has(t) || !shapes.has(shape(t)) || sp.some(([s0, e0]) => s0 < i + t.length && e0 > i)) continue;
+        const box = boxAt(p, i, t.length);
+        if (box[0] < u[0] || box[2] > u[2] || box[1] < u[1] || box[3] > u[3]) continue;
+        extras.push({ p, i, n: t.length, t, box });
+      }
+    }
+    return { sheet, key: { c: kc, label: label(kc) }, fields, records: R, exact: exact.length, filled: filled.length, hidden, extras };
   };
 })();

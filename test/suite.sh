@@ -4,6 +4,7 @@
 #   データファイルの原稿(Excel・Word など)の模擬データ(testdata/office)も照合し、test/office/gt.json で採点する
 #   成果物だけで見るチェックは、testdata/jcheck を照合し、test/jcheck/gt.json で採点する(価格・計算・番号のチェックは testdata/jcheck2 と test/jcheck2/gt.json)
 #   商品マスタ(Excel)の一部の列を載せたカタログと、ページの端の切れ端は、testdata/records を照合し、test/records/gt.json で採点する
+#   品番の索引(品番と掲載ページを多段に並べたもの)と元の表は、testdata/index を照合し、test/index/gt.json・gt_err.json で採点する
 #   数字の違い(1件ずつ・数字全体で出るか)と仕上がりの外のページ情報は、testdata/numtrim を照合し、test/numtrim/gt.json で採点する
 #   赤い文字で指示を書き込んだPDF原稿(注釈でないもの)は、testdata/redtext を照合し、test/redtext/evaluate.py で採点する
 #   差し込み印刷(名刺・社員証)は、testdata/merge を照合し、test/merge/evaluate.py で採点する
@@ -67,6 +68,9 @@ run "$DATA/charts/chart.xlsx,$DATA/charts/chart.pptx,$DATA/charts/chart.docx" "$
 # 商品マスタの一部の列を載せたカタログ・ページの端の切れ端(test/records/make.py で作った模擬データ)。ページの辞書を圧縮したPDFでも同じか
 run "$DATA/records/master.xlsx" "$DATA/records/catalog.pdf" records &
 run "$DATA/records/master.xlsx" "$DATA/records/catalog_objstm.pdf" records_objstm &
+#   品番の索引(品番と掲載ページを多段に並べたもの)と、その元の表(test/index/make.py で作った模擬データ)。誤りなし・誤りを入れた表
+run "$DATA/index/index.xlsx" "$DATA/index/index.pdf" index_clean &
+run "$DATA/index/index_err.xlsx" "$DATA/index/index.pdf" index_err &
 wait
 # 数字(金額・時刻・日付)の違いと、仕上がり(トンボ)の外のページ情報(test/numtrim/make.py で作った模擬データ)。入れるファイルの組み合わせごとに
 N=$DATA/numtrim
@@ -155,6 +159,7 @@ echo "表の商品ごとの照合: $(head1 "$OUT/records.log" 30) | $(python3 te
 python3 test/records/evaluate.py test/records/gt.json "$OUT/records.json" | tail -n +2
 for k in new old marks text all; do echo "数字とページ情報（$k）: $(head1 "$OUT/numtrim_$k.log" 24) | $(python3 test/numtrim/evaluate.py test/numtrim/gt.json $k "$OUT/numtrim_$k.json" | sed -n 1p)"; python3 test/numtrim/evaluate.py test/numtrim/gt.json $k "$OUT/numtrim_$k.json" | tail -n +2; done
 echo "表の商品ごとの照合（圧縮したPDF）: $(python3 test/records/evaluate.py test/records/gt.json "$OUT/records_objstm.json" | sed -n 1p)"
+for k in clean err; do g=test/index/gt.json; [ $k = err ] && g=test/index/gt_err.json; echo "品番の索引（$k）: $(head1 "$OUT/index_$k.log" 24) | $(python3 test/records/evaluate.py $g "$OUT/index_$k.json" | sed -n 1p)"; python3 test/records/evaluate.py $g "$OUT/index_$k.json" | tail -n +2; done
 for k in keep applied; do echo "赤い文字で書き込んだ原稿（$k）: $(head1 "$OUT/redtext_$k.log" 24) | $(python3 test/redtext/evaluate.py $k "$OUT/redtext_$k.json")"; done
 echo "差し込み印刷（誤りなし）: $(head1 "$OUT/merge_clean.log" 24) | $(python3 test/merge/evaluate.py --clean "$OUT/merge_clean.json" | sed -n 1p)"
 echo "差し込み印刷（誤りを入れたもの2組）: $(head1 "$OUT/merge_err/v1/seika.log" 24) | $(python3 test/merge/evaluate.py "$OUT/merge_err" --detail | sed -n 1p)"

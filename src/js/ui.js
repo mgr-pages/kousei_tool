@@ -143,6 +143,7 @@
       if (r.kind === 'key') return [`${r.field}が違う？`, `原稿の「${r.want}」がそのままは見当たらず、1字違いの「${r.got}」があります`];
       if (r.kind === 'field') return [`${r.field}が違う`, r.got ? `品番「${r.key}」の${r.field}が原稿の表と違います` : `品番「${r.key}」の近くに、原稿の表の${r.field}「${r.want}」が見当たりません`];
       if (r.kind === 'missing') return ['成果物に見当たらない', `原稿の表の${r.field}${r.n > 1 ? `（${r.n}件）` : ''}が成果物に見当たりません。載せない商品なら OK にしてください`];
+      if (r.kind === 'extra') return ['原稿の表にない', `${r.field}「${r.key}」が原稿の表にありません（成果物にだけあります）。表に足し忘れか、成果物の誤りかを確認`];
     }
     if (f.oldSame) return ['前回のまま', '原稿のない部分ですが、旧版と同じです'];
     if (f.ocr) return [f.fromOld ? (S.runMode === 'old' ? '前回から変わった？（OCR）' : '旧版と違う？（OCR）') : '原稿と違う？（OCR）', '文字データのない所（アウトライン化・画像の文字）をOCRで読んで比べました。読み違いのこともあるので、切り抜きで確かめてください'];
@@ -1315,8 +1316,15 @@
 
   // ---- 詳細設定の画面 ----
   function renderOpts() {
-    $('optList').innerHTML = OPTS.map(([sec, xs]) => `<div class="sec"><b>${esc(sec)}</b><div class="grid">${xs.map(([k, label]) => `<label><input type="checkbox" data-k="${k}" ${optOff.has(k) ? '' : 'checked'}>${esc(label)}</label>`).join('')}</div></div>`).join('');
-    $('optList').querySelectorAll('input').forEach(el => el.onchange = () => { el.checked ? optOff.delete(el.dataset.k) : optOff.add(el.dataset.k); optChanged(); });
+    //   項目が2つ以上ある見出しには、見出しの項目をまとめて選ぶ・外すチェックを付ける(一部だけ選んでいるときは「－」の表示)
+    const onIn = xs => xs.filter(([k]) => !optOff.has(k)).length;
+    $('optList').innerHTML = OPTS.map(([sec, xs], si) => `<div class="sec">${xs.length > 1 ? `<label class="secall" title="「${esc(sec)}」の項目をまとめて選ぶ・外す"><input type="checkbox" data-sec="${si}" ${onIn(xs) === xs.length ? 'checked' : ''}><b>${esc(sec)}</b></label>` : `<b>${esc(sec)}</b>`}<div class="grid">${xs.map(([k, label]) => `<label><input type="checkbox" data-k="${k}" ${optOff.has(k) ? '' : 'checked'}>${esc(label)}</label>`).join('')}</div></div>`).join('');
+    $('optList').querySelectorAll('input[data-k]').forEach(el => el.onchange = () => { el.checked ? optOff.delete(el.dataset.k) : optOff.add(el.dataset.k); optChanged(); });
+    $('optList').querySelectorAll('input[data-sec]').forEach(el => {
+      const xs = OPTS[+el.dataset.sec][1], n = onIn(xs);
+      el.indeterminate = n > 0 && n < xs.length;
+      el.onchange = () => { xs.forEach(([k]) => (el.checked ? optOff.delete(k) : optOff.add(k))); optChanged(); };
+    });
     $('optNote').textContent = optOff.size ? `${optOff.size}項目を外しています` : '';
   }
   function optChanged() {

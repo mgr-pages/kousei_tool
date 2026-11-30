@@ -1181,9 +1181,16 @@
     for (const [sh, x] of sheets) {
       const res = PC.matchRecords(sh, JP);
       if (!res) continue;
-      // 文章として照合できたシートは、成果物に載らない列が多い表(商品マスタの一部の列だけを載せたもの)のときだけ、商品ごとの照合に切り替える
-      //   (載らない列の字が、商品ごとに「成果物にない」と出てしまうため。全部の列を載せた表は、字ごとに比べられる文章の照合のまま)
-      if (x.used && !(res.hidden >= 2 && res.fields.length <= 0.6 * res.filled && res.exact >= 3)) continue;
+      // 文章として照合できたシートは、次のどちらかのときだけ、商品ごとの照合に切り替える
+      //   ・成果物に載らない列が多い表(商品マスタの一部の列だけを載せたもの。載らない列の字が、商品ごとに「成果物にない」と出てしまうため)
+      //   ・品番と短い値(ページ番号・価格など、12字まで)だけの大きな表(50件以上)で、品番のほとんど(9割以上)が成果物の2ページ以上で
+      //     見つかるもの(索引・価格表など。文章として照合すると、表を区切ったまとまりと成果物のページの切れ目がずれ、切れ目の行が
+      //     「見当たらない」「原稿にない」と二重に出た。商品ごとなら、どのページに載っていても、品番の近くの値で確かめられる)
+      //   それ以外(全部の列を載せた、説明の文などの長い値のある表)は、字ごとに比べられる文章の照合のまま
+      const short = res.fields.length && res.records.every(r => res.fields.every(f => String(r.row.cells[f.c] ?? '').trim().length <= 12));
+      const spread = new Set(res.records.flatMap(r => r.anchors.map(a => a.p.q))).size;
+      const indexLike = short && res.exact >= 50 && res.exact >= 0.9 * res.records.length && spread >= 2;
+      if (x.used && !(res.hidden >= 2 && res.fields.length <= 0.6 * res.filled && res.exact >= 3) && !indexLike) continue;
       // 照合に使った列(かぎと成果物に載る列)だけの表を、原稿の表示にする
       const cols = [res.key.c, ...res.fields.map(f => f.c)];
       const list = [{ cells: [res.key.label, ...res.fields.map(f => f.label)], rn: '' }, ...res.records.map(r => ({ cells: cols.map(c => String(r.row.cells[c] ?? '')), rn: r.row.rn }))];
@@ -1204,6 +1211,8 @@
         }
         entries.get(key).recs.push({ r, box });
       }
+      //   索引のような表(品番と短い値だけの大きな表)は、表がその範囲の全部を表すので、成果物にだけある品番も出す(その成果物のページの最初の結果のページに)
+      if (indexLike) for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
       const at = P.indexOf(x.all[0]);
       for (const d of x.all) P.splice(P.indexOf(d), 1);
       P.splice(at, 0, ...entries.values());
@@ -1238,6 +1247,11 @@
       const f = add(p + 1, 'T', bx.length ? PC.union(bx) : [0, 0, 10, 10], '', res.key.label, '', '', null);
       Object.assign(f, { segs: [['-', run.map(x => x.r.key).join('・')]], same: false, pboxes: bx, refs: run.map(x => `${x.r.row.rn}行目`), ref: `${run[0].r.row.rn}行目`, goneN: run.length > 1 ? run.length : 0, rec: { kind: 'missing', field: res.key.label, n: run.length } });
       i = e + 1;
+    }
+    // 成果物にだけある品番(原稿の表にない。索引のような表のとき: recordPages)
+    for (const c of d.extras || []) {
+      const nb = px(c.box), f = add(p + 1, 'N', nb, c.t, res.key.label, '', '', nb);
+      Object.assign(f, { onNew: true, segs: [['+', c.t]], same: false, pnboxes: [nb], rec: { kind: 'extra', field: res.key.label, key: c.t } });
     }
   }
   const norm = s => [...String(s).replace(/\s/g, '')].map(PC.fold).join('').replace(/(?<=\d)[,，](?=\d)/g, '');
