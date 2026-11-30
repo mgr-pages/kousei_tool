@@ -4,7 +4,8 @@
 #   データファイルの原稿(Excel・Word など)の模擬データ(testdata/office)も照合し、test/office/gt.json で採点する
 #   成果物だけで見るチェックは、testdata/jcheck を照合し、test/jcheck/gt.json で採点する(価格・計算・番号のチェックは testdata/jcheck2 と test/jcheck2/gt.json)
 #   商品マスタ(Excel)の一部の列を載せたカタログと、ページの端の切れ端は、testdata/records を照合し、test/records/gt.json で採点する
-#   品番の索引(品番と掲載ページを多段に並べたもの)と元の表は、testdata/index を照合し、test/index/gt.json・gt_err.json で採点する
+#   品番の索引(品番と掲載ページを多段に並べたもの)と元の表は、testdata/index を照合し、test/index/gt.json・gt_err.json で採点する。
+#   索引・価格表の組み方の一覧(testdata/index/variants。17通り)は、test/index/evaluate_variants.py で採点する
 #   数字の違い(1件ずつ・数字全体で出るか)と仕上がりの外のページ情報は、testdata/numtrim を照合し、test/numtrim/gt.json で採点する
 #   赤い文字で指示を書き込んだPDF原稿(注釈でないもの)は、testdata/redtext を照合し、test/redtext/evaluate.py で採点する
 #   差し込み印刷(名刺・社員証)は、testdata/merge を照合し、test/merge/evaluate.py で採点する
@@ -127,6 +128,8 @@ run "$I/redflat.pdf" "$I/old.pdf" imgonly_mk_redflat_old &
 #   旧版から動かしただけの所(同じページの中で動かしたブロック・旧版の別のページから移したブロック。test/move/make.py。採点は test/move/evaluate.py)
 OLD="$DATA/move/old.pdf" run - "$DATA/move/new.pdf" move &
 wait
+#   索引・価格表の組み方の一覧(test/index/variants.py。17通り。品番と値の組み方・値の種類・件数・ページ数を変えたもの。合格の基準)
+bash test/index/run_variants.sh "$DATA/index/variants" "$OUT/index_variants"
 #   架空のPDFに誤りを無作為に入れる試験(成績を出す。採点は test/realcheck/evaluate.py)
 JOBS=4 bash test/realcheck/run.sh "$OUT/realcheck" 1 12 "$DATA/new.pdf" "$DATA/props/design.pdf" > "$OUT/realcheck.txt" 2>&1
 for s in 1 2 3 4 5 6 7 8; do
@@ -160,6 +163,7 @@ python3 test/records/evaluate.py test/records/gt.json "$OUT/records.json" | tail
 for k in new old marks text all; do echo "数字とページ情報（$k）: $(head1 "$OUT/numtrim_$k.log" 24) | $(python3 test/numtrim/evaluate.py test/numtrim/gt.json $k "$OUT/numtrim_$k.json" | sed -n 1p)"; python3 test/numtrim/evaluate.py test/numtrim/gt.json $k "$OUT/numtrim_$k.json" | tail -n +2; done
 echo "表の商品ごとの照合（圧縮したPDF）: $(python3 test/records/evaluate.py test/records/gt.json "$OUT/records_objstm.json" | sed -n 1p)"
 for k in clean err; do g=test/index/gt.json; [ $k = err ] && g=test/index/gt_err.json; echo "品番の索引（$k）: $(head1 "$OUT/index_$k.log" 24) | $(python3 test/records/evaluate.py $g "$OUT/index_$k.json" | sed -n 1p)"; python3 test/records/evaluate.py $g "$OUT/index_$k.json" | tail -n +2; done
+python3 test/index/evaluate_variants.py "$DATA/index/variants" "$OUT/index_variants" | sed -n 1p; python3 test/index/evaluate_variants.py "$DATA/index/variants" "$OUT/index_variants" | grep -A5 "不合格"
 for k in keep applied; do echo "赤い文字で書き込んだ原稿（$k）: $(head1 "$OUT/redtext_$k.log" 24) | $(python3 test/redtext/evaluate.py $k "$OUT/redtext_$k.json")"; done
 echo "差し込み印刷（誤りなし）: $(head1 "$OUT/merge_clean.log" 24) | $(python3 test/merge/evaluate.py --clean "$OUT/merge_clean.json" | sed -n 1p)"
 echo "差し込み印刷（誤りを入れたもの2組）: $(head1 "$OUT/merge_err/v1/seika.log" 24) | $(python3 test/merge/evaluate.py "$OUT/merge_err" --detail | sed -n 1p)"

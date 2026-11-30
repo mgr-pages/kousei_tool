@@ -1174,23 +1174,45 @@
   // ---- 商品マスタのような表(1行が1商品で、成果物には一部の列だけが載るもの)の、商品ごとの照合 ----
   //   行の文字の多くが成果物に載る表(価格表など)は、ほかのデータファイルと同じく文字の並びで照合する。ここでは、それで対応が見つからなかったシートだけを扱う
   const charSegs = (a, b) => { const A = [...a], B = [...b], segs = []; for (const [t, i1, i2, j1, j2] of PC.opcodes(A, B)) { if (t === 'equal') segs.push(['=', A.slice(i1, i2).join('')]); else { if (i2 > i1) segs.push(['-', A.slice(i1, i2).join('')]); if (j2 > j1) segs.push(['+', B.slice(j1, j2).join('')]); } } return segs; };
-  async function recordPages(P, src, JP, newDoc, NQ) {
+  async function recordPages(P, src, JP, newDoc, NQ, warn) {
     const sheets = new Map();
     const merged = new Set(P.filter(d => d.kind === 'merge').map(d => src.page(d.src).virt.sheet));   // 差し込み印刷として照合したシートは扱わない
     P.forEach(d => { if (d.src == null) return; const it = src.page(d.src); if (!it.virt || !it.virt.sheet || merged.has(it.virt.sheet)) return; const sh = it.virt.sheet; if (!sheets.has(sh)) sheets.set(sh, { all: [], used: false, src: d.src }); const x = sheets.get(sh); x.all.push(d); if (d.kind !== 'none') x.used = true; });
     for (const [sh, x] of sheets) {
       const res = PC.matchRecords(sh, JP);
       if (!res) continue;
-      // 文章として照合できたシートは、次のどちらかのときだけ、商品ごとの照合に切り替える
-      //   ・成果物に載らない列が多い表(商品マスタの一部の列だけを載せたもの。載らない列の字が、商品ごとに「成果物にない」と出てしまうため)
-      //   ・品番と短い値(ページ番号・価格など、12字まで)だけの大きな表(50件以上)で、品番のほとんど(9割以上)が成果物の2ページ以上で
-      //     見つかるもの(索引・価格表など。文章として照合すると、表を区切ったまとまりと成果物のページの切れ目がずれ、切れ目の行が
-      //     「見当たらない」「原稿にない」と二重に出た。商品ごとなら、どのページに載っていても、品番の近くの値で確かめられる)
-      //   それ以外(全部の列を載せた、説明の文などの長い値のある表)は、字ごとに比べられる文章の照合のまま
+      // どちらの照合にするかは、文章の照合が前提にしていることが成り立つかで決める(件数・ページ数の決め打ちはしない):
+      //   文章の照合は、表を画面用のページ(1ページに入る行ずつ。docsrc.js の tablePages)に分け、そのページごとに成果物の範囲と
+      //   字の並びで対応づける(表の注記・セルのコメント・全角半角の違い・表にない行や添え書きも、その中で確かめられる)。
+      //   次の場合はこの前提が崩れるので、商品ごとに照合する:
+      //   ・画面用のページの切れ目が、成果物の同じページ・同じ段で隣り合う2行の間に来る(索引など。成果物の1つの段の中で、どこまでが
+      //     画面用のどのページかを字の並びで決めることになり、切れ目の行が「見当たらない」「原稿にない」と二重に出た。画面用の1ページの
+      //     行が成果物の2ページに分かれるのは、1つの範囲を2か所に対応づけるだけなので崩れない)
+      //   ・表と成果物で、行の順が違う(続く2行の組の1割以上で、成果物での上下が表の順と逆)
+      //   ただし、商品ごとの照合で比べるのは、品番と短い値(12字まで)の列だけなので、説明の文などの長い値が載る表は、文章の照合のまま。
+      //   成果物に載らない列が多い表(商品マスタの一部の列だけを載せたもの)は、これまでどおり商品ごとに照合する。
+      //   品番の列があるのに値の置き場所が分からなかったときは、そのことを知らせる
       const short = res.fields.length && res.records.every(r => res.fields.every(f => String(r.row.cells[f.c] ?? '').trim().length <= 12));
-      const spread = new Set(res.records.flatMap(r => r.anchors.map(a => a.p.q))).size;
-      const indexLike = short && res.exact >= 50 && res.exact >= 0.9 * res.records.length && spread >= 2;
-      if (x.used && !(res.hidden >= 2 && res.fields.length <= 0.6 * res.filled && res.exact >= 3) && !indexLike) continue;
+      const master = res.hidden >= 2 && res.fields.length <= 0.6 * res.filled && res.exact >= 3;
+      const A = res.records.filter(r => r.anchors.length && !r.fuzzy).map(r => ({ r, a: r.anchors[0] }));
+      const byQ = new Map(); for (const x of A) { if (!byQ.has(x.a.p.q)) byQ.set(x.a.p.q, []); byQ.get(x.a.p.q).push(x); }
+      //   段: 同じページの品番の左端を並べ、字の大きさ以上離れた所で分ける
+      const colOf = new Map();
+      for (const xs of byQ.values()) {
+        const sorted = xs.slice().sort((u, v) => u.a.box[0] - v.a.box[0]), cols = [];
+        for (const x of sorted) { const c = cols[cols.length - 1]; if (c && x.a.box[0] - c.x <= (x.a.size || 1)) c.x = x.a.box[0]; else cols.push({ x: x.a.box[0] }); colOf.set(x, cols.length - 1); }
+      }
+      let pairs = 0, back = 0;
+      for (let i = 1; i < A.length; i++) { const u = A[i - 1], v = A[i]; if (u.a.p.q !== v.a.p.q || colOf.get(u) !== colOf.get(v)) continue; pairs++; if (v.a.box[1] < u.a.box[1]) back++; }
+      //   行(行番号) → 画面用のページ
+      const vpOf = new Map();
+      for (const d of x.all) { const v = src.page(d.src).virt; for (const bl of (v && v.blocks) || []) { const m = /^(\d+)行目$/.exec(bl[4] || ''); if (m) vpOf.set(+m[1], d.src); } }
+      let seams = 0;
+      for (let i = 1; i < A.length; i++) { const u = A[i - 1], v = A[i]; if (u.a.p.q === v.a.p.q && colOf.get(u) === colOf.get(v) && vpOf.get(u.r.row.rn) !== vpOf.get(v.r.row.rn)) seams++; }
+      const flowBroken = seams > 0 || (pairs > 0 && back >= 0.1 * pairs);
+      if (!res.fields.length && res.exact >= 0.5 * res.records.length) warn.push(`表「${sh.name}」は品番の列がありますが、成果物で値（${sh.cols.length > 1 ? 'ほかの列' : '列'}）の置き場所が分からず、商品ごとには照合していません（文章として照合しました）`);
+      if (x.used && !master && !(short && flowBroken)) continue;
+      if (!res.fields.length && x.used) continue;
       // 照合に使った列(かぎと成果物に載る列)だけの表を、原稿の表示にする
       const cols = [res.key.c, ...res.fields.map(f => f.c)];
       const list = [{ cells: [res.key.label, ...res.fields.map(f => f.label)], rn: '' }, ...res.records.map(r => ({ cells: cols.map(c => String(r.row.cells[c] ?? '')), rn: r.row.rn }))];
@@ -1211,8 +1233,11 @@
         }
         entries.get(key).recs.push({ r, box });
       }
-      //   索引のような表(品番と短い値だけの大きな表)は、表がその範囲の全部を表すので、成果物にだけある品番も出す(その成果物のページの最初の結果のページに)
-      if (indexLike) for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
+      //   成果物にだけある品番(1件の組になっているもの)も出す(その成果物のページの最初の結果のページに)
+      for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
+      //   数え切り: 表の行・成果物の品番が、どれに入ったかを知らせる(項目の数だけでは、どれだけ確かめたかが分からないため)
+      const nMiss = res.records.filter(r => !r.anchors.length).length, nBad = res.records.filter(r => r.anchors.length && (r.fuzzy || r.diffs.length)).length;
+      warn.push(`表「${sh.name}」は商品ごとに照合しました：表の ${res.records.length}行のうち、一致 ${res.records.length - nMiss - nBad}・違う ${nBad}・成果物に見当たらない ${nMiss}。成果物にだけある品番 ${(res.extras || []).length}`);
       const at = P.indexOf(x.all[0]);
       for (const d of x.all) P.splice(P.indexOf(d), 1);
       P.splice(at, 0, ...entries.values());
@@ -3098,7 +3123,7 @@
     for (let q = 0; q < newDoc.numPages; q++) JP.push({ q, B: NQ.has(q) ? NQ.get(q).B : await PC.pageText(newDoc, q) });
     G.at('old', '表の商品ごとの照合'); await PC.tick();
     await mergePages(P, src, JP, newDoc, NQ, warn);
-    await recordPages(P, src, JP, newDoc, NQ);
+    await recordPages(P, src, JP, newDoc, NQ, warn);
     // 旧版(任意)があれば、成果物の字が旧版から変わったかを求める(原稿のない部分の変化・前回のままの見分けに使う)
     const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP) : null;
     if (OLD) await relax();

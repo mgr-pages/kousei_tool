@@ -1,0 +1,37 @@
+{
+ "note": "test/index/variants.py の small(品番はすべて架空)",
+ "expect": [
+  {
+   "id": "X1",
+   "what": "掲載ページ(価格)の違い",
+   "rec": "field",
+   "key": "QZ-109S"
+  },
+  {
+   "id": "X2",
+   "what": "掲載ページ(価格)の違い",
+   "rec": "field",
+   "key": "VKO-133A"
+  },
+  {
+   "id": "X3",
+   "what": "品番の1字違い",
+   "rec": "key",
+   "want": "ZUV-92NA/BK",
+   "got": "ZUV-99NA/BK"
+  },
+  {
+   "id": "X4",
+   "what": "表にない品番(表から消した行)",
+   "rec": "extra",
+   "key": "VKO-143GY/WH"
+  },
+  {
+   "id": "X5",
+   "what": "成果物にない品番(表にだけ足した行)",
+   "rec": "missing",
+   "n": 1
+  }
+ ],
+ "ok": 36
+}

@@ -1,0 +1,37 @@
+{
+ "note": "test/index/variants.py の seed3(品番はすべて架空)",
+ "expect": [
+  {
+   "id": "X1",
+   "what": "掲載ページ(価格)の違い",
+   "rec": "field",
+   "key": "ZYRA-154A"
+  },
+  {
+   "id": "X2",
+   "what": "掲載ページ(価格)の違い",
+   "rec": "field",
+   "key": "JKW-537A"
+  },
+  {
+   "id": "X3",
+   "what": "品番の1字違い",
+   "rec": "key",
+   "want": "XEN-263BR/NA",
+   "got": "XEN-260BR/NA"
+  },
+  {
+   "id": "X4",
+   "what": "表にない品番(表から消した行)",
+   "rec": "extra",
+   "key": "JKW-236GY/WH"
+  },
+  {
+   "id": "X5",
+   "what": "成果物にない品番(表にだけ足した行)",
+   "rec": "missing",
+   "n": 1
+  }
+ ],
+ "ok": 696
+}
