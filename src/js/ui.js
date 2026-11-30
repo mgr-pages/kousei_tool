@@ -10,6 +10,8 @@
     { key: 'NG', label: '指示どおりになっていない', test: f => f.auto === 'ng', need: true },
     { key: 'OK', label: '自動で確認済み（指示どおり）', test: f => f.auto === 'ok', minor: true, auto: true },
     { key: 'OLD', label: '前回のまま（原稿のない部分）', test: f => f.oldSame, minor: true },
+    //   仕上がり(トンボ)の外だけの、旧版(前回)からの変化: 印刷されない所なので数えない(一覧から外して「参考」へ。件数は結果の概要に添える)
+    { key: 'OUT', label: '仕上がりの外（印刷されない所）の変化（数えていない）', test: f => !!f.fromOld && !!f.outTrim, minor: true },
     // 原稿がなく旧版と比べたとき: 前回の成果物から変わった所(指示がないので、意図した変更かを確かめるもの)
     //   旧版から動かした範囲(1か所1件。中身が同じかを添える): 動かしただけで違いの項目が何十件にもならないように、ほかの変化と分けて示す
     //   同じ所をまとめた項目で、中に「直す必要がありそう」な成果物だけのチェックがあるもの(まとめても、重さは軽くしない)
@@ -557,14 +559,15 @@
     if ((!F.length || gaps) && notes.length) $('notesBox').open = true;
     //   2つのまとまり(直す必要がありそう・確認だけ)と、件数のある種類の札。見出しや札を押すと、それだけを一覧とページに出す(もう一度押すと全部に戻る)
     const need = GROUPS.filter(g => g.need), look = GROUPS.filter(g => !g.need && !g.minor), nOf = g => F.filter(f => groupOf(f) === g).length;
-    const nNeed = F.filter(f => groupOf(f).need).length, nLook = F.filter(f => look.includes(groupOf(f))).length, nAuto = F.filter(f => groupOf(f).auto).length;
+    const nNeed = F.filter(f => groupOf(f).need).length, nLook = F.filter(f => look.includes(groupOf(f))).length, nAuto = F.filter(f => groupOf(f).auto).length, nOut = F.filter(f => groupOf(f).key === 'OUT').length;
     const chips = gs => gs.filter(nOf).map(g => { const light = F.filter(f => groupOf(f) === g && isLight(f)).length; return `<button class="fchip ${S.only === g.key ? 'on' : ''}" data-f="${g.key}" title="${esc(g.label)}（押すとこの種類だけを表示。もう一度押すと全部に戻る）">${esc(short(g.label))}<b>${nOf(g)}</b>${light ? `<small>うち念のため${light}</small>` : ''}</button>`; }).join('');
     const head = (k, n) => `<button class="sumhd ${S.only === k ? 'on' : ''}" data-f="${k}" ${n ? '' : 'disabled'} title="押すとこのまとまりだけを表示（もう一度押すと全部に戻る）">${LV[k]}<b>${n}件</b></button>`;
     $('summary').classList.toggle('filtering', !!S.only);
     $('summary').innerHTML = (nNeed ? `<div class="sumgrp need" style="--c: var(--c-need)">${head('need', nNeed)}<div class="fchips">${chips(need)}</div></div>`
       : '<div class="sumgrp clear"><div class="sumhd" style="cursor:default">直す必要がありそう<b>0件</b></div><div class="clearmsg"><i>✓</i>直す必要がありそうな所は見つかりませんでした</div></div>') +
       `<div class="sumgrp look" style="--c: var(--c-look)">${head('look', nLook)}<div class="fchips">${nLook ? chips(look) : '<span class="hint">ありません</span>'}</div>` +
-      (nAuto ? `<div class="hint sumtip" title="一覧には出していません。「参考も表示」で見られます">ほか、自動で確認済み ${nAuto}件</div>` : '') + '</div>';
+      (nAuto ? `<div class="hint sumtip" title="一覧には出していません。「参考も表示」で見られます">ほか、自動で確認済み ${nAuto}件</div>` : '') +
+      (nOut ? `<div class="hint sumtip" title="印刷されない所なので数えていません。「参考も表示」で見られます">ほか、仕上がりの外（印刷されない所）の変化 ${nOut}件（数えていません）</div>` : '') + '</div>';
     $('summary').querySelectorAll('[data-f]').forEach(el => el.onclick = () => setOnly(S.only === el.dataset.f ? null : el.dataset.f));
   }
   //   絞り込み: need・look(まとまり)か、種類の key。null は全部
