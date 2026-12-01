@@ -1137,6 +1137,10 @@
     warn.push(`${names(used)}の表の1行が成果物の1ページ${res.groups.some(g => g.pages.length >= 2) ? '（表・裏）' : ''}に載る差し込み印刷として、行ごとに照合しました（${res.groups.length}行・成果物${mq.size}ページ）`);
     if (lost.size) warn.push(`${names(lost)}にも成果物と同じ値の行がありますが、${names(used)}の行のほうがよく合うため、照合に使っていません`);
     if (res.multi) warn.push(`成果物の${res.multi}ページは、1ページに2件以上の行が載っているようです。差し込み印刷の照合は1ページ1件（表・裏）のものだけに対応しているため、2件目以降の行は照合していません（「成果物に見当たらない行」として知らせることがあります）`);
+    //   照合しなかった列(値のある行の3割未満でしか成果物に見つからず、成果物に載らない列とみなしたもの)を、列ごとに数えて知らせる
+    //   (表のすべての行で書き方が違う列(電話番号の区切りなど)も、ここに入る。黙って照合から外さない)
+    const skipped = (res.cols || []).filter(c => !c.printed && c.n);
+    if (skipped.length) warn.push(`${names(new Set(skipped.map(c => c.t.sheet)))}のうち、成果物に載らない列とみなして照合していない列があります：${skipped.map(c => `${c.label}（値のある${c.n}行のうち、成果物に見つかった行 ${c.hit}）`).join('、')}。載るはずの列なら、成果物での書き方が表と違わないか確認してください`);
     for (const m of res.missing) warn.push(`${sheets.get(m.t.sheet).label}の${m.rows.length}行（${m.rows.slice(0, 8).map(r => r.rn).join('・')}${m.rows.length > 8 ? 'ほか' : ''}行目）は、成果物に見当たりませんでした（作らないものなら問題ありません）`);
   }
   // 差し込み印刷の行ごとの照合の項目: 値が違う・見当たらない値。すべて一致したページは、まとめて1件(一覧には出さない)

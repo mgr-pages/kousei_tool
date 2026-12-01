@@ -1,0 +1,720 @@
+{
+ "seed": 1,
+ "variant": "charshuf",
+ "edits": [
+  {
+   "type": "kanji",
+   "line": 14,
+   "pos": 7,
+   "n": 1,
+   "before": "月",
+   "after": "番",
+   "page": 0,
+   "kind": "cell",
+   "size": 9,
+   "box": [
+    1211,
+    733,
+    1236,
+    758
+   ]
+  },
+  {
+   "type": "kanji",
+   "line": 36,
+   "pos": 42,
+   "n": 1,
+   "before": "変",
+   "after": "目",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    925,
+    1159,
+    943,
+    1177
+   ]
+  },
+  {
+   "type": "kanji",
+   "line": 50,
+   "pos": 11,
+   "n": 1,
+   "before": "明",
+   "after": "任",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    365,
+    962,
+    383,
+    980
+   ]
+  },
+  {
+   "type": "dakuten",
+   "line": 39,
+   "pos": 16,
+   "n": 1,
+   "before": "す",
+   "after": "ず",
+   "page": 1,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    633,
+    285,
+    662,
+    314
+   ]
+  },
+  {
+   "type": "dakuten",
+   "line": 52,
+   "pos": 11,
+   "n": 1,
+   "before": "ザ",
+   "after": "サ",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    365,
+    1023,
+    383,
+    1041
+   ]
+  },
+  {
+   "type": "dakuten",
+   "line": 3,
+   "pos": 16,
+   "n": 1,
+   "before": "サ",
+   "after": "ザ",
+   "page": 0,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    633,
+    399,
+    662,
+    428
+   ]
+  },
+  {
+   "type": "choon",
+   "line": 3,
+   "pos": 21,
+   "n": 1,
+   "before": "ー",
+   "after": "一",
+   "page": 0,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    779,
+    399,
+    808,
+    428
+   ]
+  },
+  {
+   "type": "choon",
+   "line": 36,
+   "pos": 8,
+   "n": 1,
+   "before": "ー",
+   "after": "一",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    311,
+    1159,
+    329,
+    1177
+   ]
+  },
+  {
+   "type": "choon",
+   "line": 39,
+   "pos": 5,
+   "n": 1,
+   "before": "ー",
+   "after": "一",
+   "page": 1,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    312,
+    285,
+    342,
+    314
+   ]
+  },
+  {
+   "type": "delete",
+   "line": 43,
+   "pos": 10,
+   "n": 1,
+   "before": "加",
+   "after": "",
+   "page": 1,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    444,
+    485,
+    473,
+    514
+   ]
+  },
+  {
+   "type": "delete",
+   "line": 50,
+   "pos": 20,
+   "n": 1,
+   "before": "う",
+   "after": "",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    519,
+    962,
+    537,
+    980
+   ]
+  },
+  {
+   "type": "delete",
+   "line": 51,
+   "pos": 0,
+   "n": 1,
+   "before": "※",
+   "after": "",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    158,
+    992,
+    176,
+    1010
+   ]
+  },
+  {
+   "type": "insert",
+   "line": 0,
+   "pos": 3,
+   "n": 0,
+   "before": "",
+   "after": "を",
+   "page": 0,
+   "kind": "title",
+   "size": 20,
+   "box": [
+    333,
+    151,
+    389,
+    206
+   ]
+  },
+  {
+   "type": "insert",
+   "line": 38,
+   "pos": 2,
+   "n": 0,
+   "before": "",
+   "after": "つ",
+   "page": 1,
+   "kind": "title",
+   "size": 16,
+   "box": [
+    256,
+    161,
+    300,
+    205
+   ]
+  },
+  {
+   "type": "insert",
+   "line": 51,
+   "pos": 15,
+   "n": 0,
+   "before": "",
+   "after": "そ",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    419,
+    992,
+    438,
+    1010
+   ]
+  },
+  {
+   "type": "digit",
+   "line": 31,
+   "pos": 6,
+   "n": 1,
+   "before": "0",
+   "after": "2",
+   "page": 0,
+   "kind": "cell",
+   "size": 9,
+   "box": [
+    251,
+    983,
+    267,
+    1008
+   ]
+  },
+  {
+   "type": "digit",
+   "line": 19,
+   "pos": 6,
+   "n": 1,
+   "before": "0",
+   "after": "1",
+   "page": 0,
+   "kind": "cell",
+   "size": 9,
+   "box": [
+    257,
+    833,
+    272,
+    858
+   ]
+  },
+  {
+   "type": "digit",
+   "line": 0,
+   "pos": 12,
+   "n": 1,
+   "before": "２",
+   "after": "０",
+   "page": 0,
+   "kind": "title",
+   "size": 20,
+   "box": [
+    889,
+    151,
+    944,
+    206
+   ]
+  },
+  {
+   "type": "numlen",
+   "line": 48,
+   "pos": 5,
+   "n": 0,
+   "before": "",
+   "after": "９",
+   "page": 1,
+   "kind": "body",
+   "size": 9,
+   "box": [
+    292,
+    783,
+    317,
+    808
+   ]
+  },
+  {
+   "type": "numlen",
+   "line": 3,
+   "pos": 28,
+   "n": 0,
+   "before": "",
+   "after": "７",
+   "page": 0,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    983,
+    399,
+    1012,
+    428
+   ]
+  },
+  {
+   "type": "numlen",
+   "line": 21,
+   "pos": 0,
+   "n": 0,
+   "before": "",
+   "after": "7",
+   "page": 0,
+   "kind": "price",
+   "size": 9,
+   "box": [
+    833,
+    833,
+    846,
+    858
+   ]
+  },
+  {
+   "type": "symbol",
+   "line": 2,
+   "pos": 23,
+   "n": 1,
+   "before": "。",
+   "after": "、",
+   "page": 0,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    838,
+    349,
+    867,
+    378
+   ]
+  },
+  {
+   "type": "symbol",
+   "line": 36,
+   "pos": 0,
+   "n": 1,
+   "before": "※",
+   "after": "＊",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    167,
+    1159,
+    185,
+    1177
+   ]
+  },
+  {
+   "type": "symbol",
+   "line": 48,
+   "pos": 17,
+   "n": 1,
+   "before": "）",
+   "after": ")",
+   "page": 1,
+   "kind": "body",
+   "size": 9,
+   "box": [
+    617,
+    783,
+    629,
+    808
+   ]
+  },
+  {
+   "type": "width",
+   "line": 43,
+   "pos": 20,
+   "n": 1,
+   "before": "５",
+   "after": "5",
+   "page": 1,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    721,
+    485,
+    735,
+    514
+   ]
+  },
+  {
+   "type": "width",
+   "line": 46,
+   "pos": 10,
+   "n": 1,
+   "before": "２",
+   "after": "2",
+   "page": 1,
+   "kind": "body",
+   "size": 9,
+   "box": [
+    417,
+    694,
+    429,
+    719
+   ]
+  },
+  {
+   "type": "width",
+   "line": 11,
+   "pos": 7,
+   "n": 1,
+   "before": "A",
+   "after": "Ａ",
+   "page": 0,
+   "kind": "cell",
+   "size": 9,
+   "box": [
+    272,
+    733,
+    290,
+    758
+   ]
+  },
+  {
+   "type": "swap",
+   "line": 37,
+   "pos": 1,
+   "n": 2,
+   "before": "記載",
+   "after": "載記",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    185,
+    1189,
+    221,
+    1207
+   ]
+  },
+  {
+   "type": "swap",
+   "line": 35,
+   "pos": 7,
+   "n": 2,
+   "before": "消費",
+   "after": "費消",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    293,
+    1128,
+    329,
+    1146
+   ]
+  },
+  {
+   "type": "swap",
+   "line": 52,
+   "pos": 4,
+   "n": 2,
+   "before": "改良",
+   "after": "良改",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    239,
+    1023,
+    275,
+    1041
+   ]
+  },
+  {
+   "type": "small",
+   "line": 36,
+   "pos": 32,
+   "n": 1,
+   "before": "ま",
+   "after": "ほ",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    744,
+    1159,
+    762,
+    1177
+   ]
+  },
+  {
+   "type": "small",
+   "line": 37,
+   "pos": 26,
+   "n": 1,
+   "before": "す",
+   "after": "い",
+   "page": 0,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    636,
+    1189,
+    654,
+    1207
+   ]
+  },
+  {
+   "type": "small",
+   "line": 51,
+   "pos": 27,
+   "n": 1,
+   "before": "く",
+   "after": "ゆ",
+   "page": 1,
+   "kind": "small",
+   "size": 6.5,
+   "box": [
+    654,
+    992,
+    672,
+    1010
+   ]
+  },
+  {
+   "type": "table",
+   "line": 33,
+   "pos": 0,
+   "n": 1,
+   "before": "6",
+   "after": "1",
+   "page": 0,
+   "kind": "price",
+   "size": 9,
+   "box": [
+    833,
+    983,
+    846,
+    1008
+   ]
+  },
+  {
+   "type": "table",
+   "line": 17,
+   "pos": 0,
+   "n": 1,
+   "before": "1",
+   "after": "5",
+   "page": 0,
+   "kind": "price",
+   "size": 9,
+   "box": [
+    833,
+    783,
+    846,
+    808
+   ]
+  },
+  {
+   "type": "table",
+   "line": 13,
+   "pos": 4,
+   "n": 1,
+   "before": "0",
+   "after": "6",
+   "page": 0,
+   "kind": "price",
+   "size": 9,
+   "box": [
+    883,
+    733,
+    896,
+    758
+   ]
+  },
+  {
+   "type": "linedel",
+   "line": 45,
+   "pos": 0,
+   "n": 18,
+   "before": "・運転音は約２２ｄＢ（静音モード時）",
+   "after": "",
+   "page": 1,
+   "kind": "body",
+   "size": 9,
+   "box": [
+    167,
+    650,
+    617,
+    675
+   ]
+  },
+  {
+   "type": "linedel",
+   "line": 42,
+   "pos": 0,
+   "n": 31,
+   "before": "と自動で電源が切れる安全機能を備えています。タイマーは最長８時",
+   "after": "",
+   "page": 1,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    167,
+    435,
+    1071,
+    464
+   ]
+  },
+  {
+   "type": "linedel",
+   "line": 49,
+   "pos": 0,
+   "n": 17,
+   "before": "・保証期間：お買い上げ日から１年間",
+   "after": "",
+   "page": 1,
+   "kind": "body",
+   "size": 9,
+   "box": [
+    167,
+    828,
+    592,
+    853
+   ]
+  },
+  {
+   "type": "word",
+   "line": 10,
+   "pos": 0,
+   "n": 2,
+   "before": "発売",
+   "after": "軍精",
+   "page": 0,
+   "kind": "head",
+   "size": 9,
+   "box": [
+    1111,
+    678,
+    1161,
+    703
+   ]
+  },
+  {
+   "type": "word",
+   "line": 46,
+   "pos": 21,
+   "n": 2,
+   "before": "転時",
+   "after": "牛買",
+   "page": 1,
+   "kind": "body",
+   "size": 9,
+   "box": [
+    679,
+    694,
+    729,
+    719
+   ]
+  },
+  {
+   "type": "word",
+   "line": 4,
+   "pos": 0,
+   "n": 2,
+   "before": "機種",
+   "after": "府姓",
+   "page": 0,
+   "kind": "body",
+   "size": 10.5,
+   "box": [
+    167,
+    449,
+    225,
+    478
+   ]
+  }
+ ]
+}
