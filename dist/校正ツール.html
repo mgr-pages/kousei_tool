@@ -3093,6 +3093,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (c[2] - c[0] > 4 && c[3] - c[1] > 4) out.push(c);
       }
     }
+    page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(画像の多いページで、照合中のメモリが上限の目安を超えないように)
     return out;
   };
 
@@ -7722,6 +7723,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   違いを分ける(下の FILL の説明): 色が変わった所(m から除く)・長い細い線(m から除いて ln へ)・それ以外(m に残る)。
     //   分ける前の違い(m0)のまとまりも作る(移動の見分けは、これまでどおりのまとまりで行う。ページの 1/4 を超えるまとまりだけ、分けたものに置き換える)
     const m0 = m.slice(), fills = fillUnits(m, flat, nd, O, w, h, x0, y0, x1, y1, cnt);
+    //   色が変わった面(fillUnits が m から除いた画素)は、m0 の印を 2 にする(種類を決めるとき、面と物を分けて塊にするため。
+    //   m0 のほかの使い道は、0 か 0 でないかだけを見る)
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = y * w + x; if (m0[i] && !m[i]) m0[i] = 2; }
     const lh = new Uint8Array(w * h), lv = new Uint8Array(w * h);   // 横の線・縦の線
     {
       const hl = PC.morph(m, w, h, 'open', FILL.line, 1), vl = PC.morph(m, w, h, 'open', 1, FILL.line), th = PC.morph(PC.morph(m, w, h, 'open', 7, 7), w, h, 'dilate', 3, 3);
@@ -7783,6 +7787,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     //   まとめる前のまとまり(parts。移動の見分けに使う)と、まとめたもの
     const res = mergeParts(withFills(parts), cap); res.parts = parts;
+    res.m = m0;   // 違う所の種類を決めるのに使う(lookSortAt。色・線に分ける前の違う画素。1 = 物、2 = 色が変わった面。このページの見た目の違いを出し終えたら手放す)
     return res;
   }
   //   分ける前のまとまりに、中の色の変化を項目の情報として付ける(移動の見分けでは、分ける前のまとまりを色の面として扱わないように、あとで付ける)
@@ -7914,6 +7919,232 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return [...T.map(x => ({ box: x.box, text: x.js.sort((a, b) => a - b).map(j => C[j].c).join(''), members: x.members })), ...N.map(x => ({ box: x.box, text: null, fill: x.fill || null, fills: x.fills || [], other: x.other !== false, members: x.members }))];
   }
+  // ---- 旧版から見た目が変わった所の種類(追加・削除・画像の差し替え・囲み・図形の作り替え・色の変化) ----
+  //   紙面の要素は、見た目(描いた画像)の上で組み立てる(PDFの描画の命令は、透明を平らにした書き出しで細かい断片に分かれ、版ごとに
+  //   切れ方が変わるため使わない)。項目の範囲(b。成果物の画素)の中で:
+  //   1) 違う画素の塊: 違う画素を、2画素以内でつながるものどうしまとめる(ほぼ1つの物の変化)。LOOK_MIN 画素に満たない塊は見ない
+  //   2) 塊のまわりの地: 塊の枠の外側 6画素の帯で、旧版・成果物のそれぞれに地を求める。帯でいちばん多い色(各色16段階)の画素から始め、
+  //      なめらかな面(色ごとに位置の1次式。平らな地もグラデーションの地も表せる)を当てはめては、その面に合う帯の画素へ広げる(3回。
+  //      合うとする幅は、面からの離れの中央値の 4.5倍。16 より狭くしない)。地にならなかった帯の画素は、隣にある物(伸びた棒の残り・枠など)。
+  //      地が帯の半分以上を占め、離れの中央値が 6 以下(平らな地・グラデーションの描き方の揺れは 0〜2)で、帯の半分以上の画素が旧版・成果物の
+  //      両方で地のとき(地は両方の版で同じまわりの部分)だけ決める(写真の上など、ざらつきのある地や、物の境目に沿って帯の片側と反対側が
+  //      半々の所では、地のままかを確かに言えないので決めない)
+  //   3) 塊の中の違う画素を、旧版・成果物のそれぞれで「地のままか」で分ける:
+  //      旧版は地・成果物は地でない → 足された(A) / その逆 → なくなった(D) / どちらも地 → 地の色が変わった(S)
+  //      / どちらも地でない → 描いてある物が変わった(R)
+  //   4) 塊の種類(どれにも当たらない塊は、種類を決めない。違う種類の名前を付けない):
+  //      ・S が6割以上で、まわりの地の面も版で違う → 「色の変化(地)」
+  //      ・A(D)が6割以上で、ほかの組み合わせがそれぞれ15%未満 → 足された(なくなった)物の色が、帯の、地でなく旧版と成果物で色が同じ
+  //        画素の5%以上にあれば、変わっていない隣の物の続き(その物の形が変わった。棒の高さなど)なので「囲み・図形の作り替え」。
+  //        そうでなければ「足された」「なくなった」(写真のようか、置いた画像の所なら「画像」、そうでなければ「図形・線」)
+  //      ・R が6割以上で、A・D がそれぞれ15%未満 → R の画素が旧版・成果物とも1つのなめらかな面で表せる(7割以上・離れの中央値 6 以下。
+  //        下の分け直しで作った「色が変わった面」の塊は、面であることを fillUnits で確かめてある)なら「色の変化(地・塗り)」。
+  //        旧版・成果物とも置いた画像の所なら「画像の差し替え」。輪郭(色の境目)が旧版と成果物で同じなら「色の変化(塗り・線)」
+  //        (旧版の色 → 成果物の色の多い3組を添える)
+  //      ・A・D・R を合わせて6割以上(物が別の大きさ・形に置き換わった、または、いくつかの物が混じった) → 旧版・成果物とも画像(写真の
+  //        よう・置いた画像)なら「画像の差し替え」、そうでなければ「図・図形が置き換わった」(色の少ない図(イラスト)の画像と、図形の描き直しは、
+  //        透明を平らにした書き出しでは見分けられないので、どちらとも決めない。片方だけが画像のときも、差し替えとは言えない)
+  //   4') 分け直し: 塊を1つの物とみて、確かな手がかり(地のまま・輪郭が同じ・置いた画像など)で種類が決まれば、それを使う。いくつかが
+  //      混じったとしか言えない(4) の最後)ときは、1つの物という見方が崩れている(色が変わった面の上の物が、面の違う画素でつながって
+  //      1つの塊になるなど)ので、塊を、色が変わった面(lookDiff の印 2。色の変わり方がそろう画素どうし)と、それ以外の物(印 1)に分け直し、
+  //      それぞれの種類を 2)〜4) で決める(分けても1つなら、そのまま)。はじめから面と物に分けないのは、写真のような筋の入った地の色の変化が、
+  //      平らな所と筋の所に割れて、どちらも単独では地が決まらなくなるため
+  //   5) 項目の種類: 同じ項目の中に、足された物となくなった物が並ぶ(どちらも決めた画素の15%以上)ときは、物が置き換わったとする
+  //      (どちらも画像なら「画像の差し替え」、そうでなければ「図・図形が置き換わった」)。項目の違う画素(塊にしたもの)の6割以上が同じ種類と
+  //      決まったときだけ種類を付け(いくつもの変化がまとまった項目で、一部の塊の種類を項目全体の種類にしないように)、ほかに並べる種類は
+  //      違う画素の1割以上のものだけ
+  //   返り値: 種類の一覧(違う画素の多い順)。[{ k: 'add' | 'del' | 'img' | 'redraw' | 'swap' | 'color', what?, cols? }]
+  //   置いた画像の手がかり(画素の範囲)にする画像: ほかの画像と接する画像(0.5画素以内に辺が重なるもの)は、透明を平らにした書き出しの断片なので
+  //   除く。ページの画像の半分以上(4つ以上のとき)がほかの画像と接していれば、平らにした書き出しのページとみなし、画像を手がかりにしない
+  //   (図形の所も1枚の画像に描き直されていることがあり、画像だから写真とは言えない)
+  const soloImages = imgs => { const xs = imgs || [], s = xs.filter((r, i) => !xs.some((t, j) => j !== i && t[0] <= r[2] + 0.5 && t[2] >= r[0] - 0.5 && t[1] <= r[3] + 0.5 && t[3] >= r[1] - 0.5)); return xs.length >= 4 && s.length < 0.5 * xs.length ? [] : s; };
+  //   項目の範囲(b)だけを切り出して種類を決める(メモリを抑えるため、旧版はページ全体を写さず、その範囲だけを lookDiff と同じ写し方で写す)
+  //   OI: 旧版の描画、T: 旧版の pt → 成果物の pt、m: 違う画素(成果物の画素。ページ全体)、IN・IO: 手がかりにする画像の範囲(成果物の画素)
+  function lookSortAt(b, NW, OI, T, m, IN, IO) {
+    if (!m) return [];
+    const M = 12, w = NW.w, h = NW.h, X0 = Math.max(0, Math.floor(b[0]) - M), Y0 = Math.max(0, Math.floor(b[1]) - M), X1 = Math.min(w, Math.ceil(b[2]) + M), Y1 = Math.min(h, Math.ceil(b[3]) + M);
+    const LW = X1 - X0, LH = Y1 - Y0;
+    if (LW < 2 || LH < 2) return [];
+    const nd = new Uint8ClampedArray(LW * LH * 4), O = new Uint8ClampedArray(LW * LH * 4), ok = new Uint8Array(LW * LH), mm = new Uint8Array(LW * LH);
+    const k = PC.S, inv = PC.invT(T), ow = OI.w, oh = OI.h, od = OI.d;
+    const exact = Math.abs(T[0] - 1) < 1e-3 && Math.abs(T[1]) < 1e-3 && Math.abs(T[2]) < 0.2 && Math.abs(T[3]) < 0.2 && Math.abs((T.length > 4 ? T[4] : T[0]) - 1) < 1e-3;
+    const a = inv[0], bb = inv[1], d = T.length > 4 ? inv[4] : inv[0], tx = k * inv[2], ty = k * inv[3];
+    for (let v = 0; v < LH; v++) {
+      const y = Y0 + v;
+      nd.set(NW.d.subarray(4 * (y * w + X0), 4 * (y * w + X1)), 4 * v * LW); mm.set(m.subarray(y * w + X0, y * w + X1), v * LW);
+      for (let u = 0; u < LW; u++) {
+        const x = X0 + u, X = a * x - bb * y + tx, Y = bb * x + d * y + ty, i = v * LW + u;
+        if (exact) { const uu = Math.round(X), vv = Math.round(Y); if (uu < 0 || vv < 0 || uu >= ow || vv >= oh) continue; const s0 = (vv * ow + uu) * 4; O[4 * i] = od[s0]; O[4 * i + 1] = od[s0 + 1]; O[4 * i + 2] = od[s0 + 2]; ok[i] = 1; continue; }
+        if (X < 0 || Y < 0 || X > ow - 1 || Y > oh - 1) continue;
+        const uu = Math.min(ow - 2, Math.floor(X)), vv = Math.min(oh - 2, Math.floor(Y)), fx = X - uu, fy = Y - vv, s0 = (vv * ow + uu) * 4, s2 = s0 + ow * 4;
+        for (let c = 0; c < 3; c++) O[4 * i + c] = (od[s0 + c] * (1 - fx) + od[s0 + 4 + c] * fx) * (1 - fy) + (od[s2 + c] * (1 - fx) + od[s2 + 4 + c] * fx) * fy;
+        ok[i] = 1;
+      }
+    }
+    const sh = r => [r[0] - X0, r[1] - Y0, r[2] - X0, r[3] - Y0];
+    return lookSort(sh(b), { w: LW, h: LH, d: nd }, O, ok, mm, (IN || []).map(sh), (IO || []).map(sh));
+  }
+  function lookSort(b, NW, O, ok, m, IN, IO) {
+    if (!O || !ok || !m) return [];
+    const w = NW.w, h = NW.h, nd = NW.d, RW = 6;
+    const x0 = Math.max(0, Math.floor(b[0])), y0 = Math.max(0, Math.floor(b[1])), x1 = Math.min(w, Math.ceil(b[2])), y1 = Math.min(h, Math.ceil(b[3]));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return [];
+    // 1) 違う画素の塊(つながる画素の集まり)。join(j, jj): 画素 j の塊に、となりの画素 jj を入れるか。sub: 分け直した塊(surf: 色が変わった面)
+    const BW = x1 - x0, BH = y1 - y0, seen = new Uint8Array(BW * BH);
+    const grow = (starts, join, out, sub) => {
+      for (const i of starts) {
+        const x = i % w, y = (i - x) / w; if (seen[(y - y0) * BW + x - x0]) continue;
+        const st = [i], px = []; seen[(y - y0) * BW + x - x0] = 1; const bx = [x, y, x + 1, y + 1];
+        while (st.length) {
+          const j = st.pop(), u = j % w, v = (j - u) / w; px.push(j);
+          if (u < bx[0]) bx[0] = u; if (v < bx[1]) bx[1] = v; if (u + 1 > bx[2]) bx[2] = u + 1; if (v + 1 > bx[3]) bx[3] = v + 1;
+          for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+            const uu = u + dx, vv = v + dy; if (uu < x0 || vv < y0 || uu >= x1 || vv >= y1) continue;
+            const jj = vv * w + uu, s = (vv - y0) * BW + uu - x0; if (seen[s] || !join(j, jj)) continue;
+            seen[s] = 1; st.push(jj);
+          }
+        }
+        if (px.length >= LOOK_MIN) out.push({ px, bx, surf: !!sub && m[i] === 2 });
+      }
+      return out;
+    };
+    const starts = []; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = y * w + x; if (m[i] && ok[i]) starts.push(i); }
+    const units = grow(starts, (j, jj) => m[jj] && ok[jj], [], false);
+    //   分け直し(下の 4)): 塊を、色が変わった面(m = 2。色の変わり方(成果物 − 旧版)がそろう画素だけをつなぐ。fillUnits と同じ決め方なので、
+    //   色の変わり方の違う隣の面(足した札など)は別の面)と、それ以外の物(m = 1)に分ける
+    const coh = (j, jj) => Math.abs(nd[4 * jj] - O[4 * jj] - nd[4 * j] + O[4 * j]) <= FILL.tol && Math.abs(nd[4 * jj + 1] - O[4 * jj + 1] - nd[4 * j + 1] + O[4 * j + 1]) <= FILL.tol && Math.abs(nd[4 * jj + 2] - O[4 * jj + 2] - nd[4 * j + 2] + O[4 * j + 2]) <= FILL.tol;
+    const split = U => {
+      const inU = new Uint8Array(BW * BH), at = i => { const x = i % w; return ((i - x) / w - y0) * BW + x - x0; };
+      for (const i of U.px) { inU[at(i)] = 1; seen[at(i)] = 0; }
+      return grow(U.px, (j, jj) => inU[at(jj)] && m[jj] === m[j] && (m[j] !== 2 || coh(j, jj)), [], true);
+    };
+    //   なめらかな面の当てはめ(色ごとに c = a + p(x - mx) + q(y - my))。返り値: { at(画素の番号) → [r, g, b], tol, q(帯のうち面で表せる割合) }
+    const fit = (d, pts) => {
+      const solve = P => {
+        let n = 0, mx = 0, my = 0; for (const i of P) { const x = i % w; mx += x; my += (i - x) / w; n++; } mx /= n; my /= n;
+        let sxx = 0, sxy = 0, syy = 0; const sv = [0, 0, 0], sxv = [0, 0, 0], syv = [0, 0, 0];
+        for (const i of P) { const x = i % w - mx, y = (i - (i % w)) / w - my; sxx += x * x; sxy += x * y; syy += y * y; for (let c = 0; c < 3; c++) { const v = d[4 * i + c]; sv[c] += v; sxv[c] += x * v; syv[c] += y * v; } }
+        const det = sxx * syy - sxy * sxy, M = [0, 1, 2].map(c => { const a = sv[c] / n; if (Math.abs(det) < 1e-9) return [a, 0, 0]; return [a, (sxv[c] * syy - syv[c] * sxy) / det, (syv[c] * sxx - sxv[c] * sxy) / det]; });
+        return { at: i => { const x = i % w - mx, y = (i - (i % w)) / w - my; return M.map(([a, p, q]) => a + p * x + q * y); } };
+      };
+      const res = (F, i) => { const e = F.at(i); return Math.max(Math.abs(d[4 * i] - e[0]), Math.abs(d[4 * i + 1] - e[1]), Math.abs(d[4 * i + 2] - e[2])); };
+      const med = a => a.slice().sort((p, q) => p - q)[a.length >> 1] || 0;
+      //   地: まわりで最も多い色(各色16段階)の画素から始め、なめらかな面を当てはめては、その面に合う画素へ広げる(3回)。
+      //   地にならなかったまわりの画素は、隣にある物(伸びた棒の残り・枠など)
+      const cnt = new Map(), rep = new Map();
+      for (const i of pts) { const key = ((d[4 * i] >> 4) << 8) | ((d[4 * i + 1] >> 4) << 4) | (d[4 * i + 2] >> 4); cnt.set(key, (cnt.get(key) || 0) + 1); if (!rep.has(key)) rep.set(key, i); }
+      const top = [...cnt.entries()].sort((a, c) => c[1] - a[1])[0], c0 = rep.get(top[0]);
+      let sel = pts.filter(i => Math.abs(d[4 * i] - d[4 * c0]) <= 16 && Math.abs(d[4 * i + 1] - d[4 * c0 + 1]) <= 16 && Math.abs(d[4 * i + 2] - d[4 * c0 + 2]) <= 16), F = solve(sel), tol = 16, mad = 0;
+      for (let it = 0; it < 3; it++) {
+        const r = sel.map(i => res(F, i)); mad = med(r); tol = Math.max(16, 4.5 * mad);
+        const nxt = pts.filter(i => res(F, i) <= tol); if (nxt.length < 3) break;
+        sel = nxt; F = solve(sel);
+      }
+      mad = med(sel.map(i => res(F, i))); tol = Math.max(16, 4.5 * mad);
+      return { at: F.at, tol, mad, q: pts.filter(i => res(F, i) <= tol).length / pts.length, near: i => res(F, i) <= tol };
+    };
+    const q4 = (d, i) => ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
+    //   写真のようか: 地でない画素の多い色(各色16段階)の上位8つが7割に満たない
+    const photo = (d, P) => { const cnt = new Map(); for (const i of P) { const key = q4(d, 4 * i); cnt.set(key, (cnt.get(key) || 0) + 1); } const top = [...cnt.values()].sort((a, c) => c - a).slice(0, 8).reduce((t, v) => t + v, 0); return P.length > 0 && top < 0.7 * P.length; };
+    //   PDFに置かれた1つの画像が、塊の枠の半分以上を覆う(透明を平らにした細かい断片は、1つでは覆わないので数えない)
+    const area = r => Math.max(0, r[2] - r[0]) * Math.max(0, r[3] - r[1]), meet = (r, t) => area([Math.max(r[0], t[0]), Math.max(r[1], t[1]), Math.min(r[2], t[2]), Math.min(r[3], t[3])]);
+    //   (ほかの画像と接する画像(0.5画素以内に辺が重なるもの)は、透明を平らにした書き出しの断片なので、置いた画像とみなさない)
+    const placed = (imgs, bx) => (imgs || []).some(r => meet(r, bx) >= 0.5 * area(bx));
+    //   輪郭(色の境目)が旧版と成果物で同じか: 左右・上下の2画素先どうしの色の差が 48 を超える画素を境目とし(となりの1画素との差では、
+    //   ふちのぼかしで差が2画素に分かれて取りこぼす)、1画素のずれは許して、食い違う境目が両方を合わせた境目の2割以下なら同じ
+    //   (境目がほとんどない(枠の1%未満)平らな面・グラデーションも同じとみなす)
+    //   (塊の枠を2画素広げた範囲で見る。物のふちの色の移り変わりが、枠の外側にもかかるため)
+    //   比べるのは、その塊の違う画素とそのすぐ近く(2画素)だけ(範囲の中のほかの変化(文字が動いた所など)の輪郭は比べない)
+    const edgeSame = (bx0, P) => {
+      const bx = [Math.max(0, bx0[0] - 2), Math.max(0, bx0[1] - 2), Math.min(w, bx0[2] + 2), Math.min(h, bx0[3] + 2)];
+      const [ex0, ey0, ex1, ey1] = bx, W = ex1 - ex0, H = ey1 - ey0, eo = new Uint8Array(W * H), en = new Uint8Array(W * H);
+      const zone = new Uint8Array(W * H);
+      for (const i of P) { const x = i % w, y = (i - x) / w; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const u = x + dx - ex0, v = y + dy - ey0; if (u >= 0 && v >= 0 && u < W && v < H) zone[v * W + u] = 1; } }
+      //   (段差 48 を超える画素を境目、16 を超える画素を弱い段差とする。片方の版の境目は、もう一方の版の1画素以内に弱い段差があれば
+      //   同じ所の境目とみなす。淡い色の地と白の境目のように、色によって段差の大きさが変わるため)
+      const step = (d, i, j) => Math.max(Math.abs(d[4 * i] - d[4 * j]), Math.abs(d[4 * i + 1] - d[4 * j + 1]), Math.abs(d[4 * i + 2] - d[4 * j + 2]));
+      const wo = new Uint8Array(W * H), wn = new Uint8Array(W * H);
+      for (let y = ey0; y < ey1; y++) for (let x = ex0; x < ex1; x++) {
+        const i = y * w + x, k2 = (y - ey0) * W + x - ex0;
+        for (const ac of [x > ex0 && x + 1 < ex1 ? [i - 1, i + 1] : null, y > ey0 && y + 1 < ey1 ? [i - w, i + w] : null]) {
+          if (!ac) continue;
+          const [a, c] = ac, so = ok[a] && ok[c] ? step(O, a, c) : 0, sn = step(nd, a, c);
+          if (so > 48) eo[k2] = 1; if (so > 16) wo[k2] = 1;
+          if (sn > 48) en[k2] = 1; if (sn > 16) wn[k2] = 1;
+        }
+      }
+      const near1 = (e, x, y) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const u = x + dx, v = y + dy; if (u >= 0 && v >= 0 && u < W && v < H && e[v * W + u]) return true; } return false; };
+      let uni = 0, bad = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const k2 = y * W + x; if (!zone[k2] || (!eo[k2] && !en[k2])) continue; uni++; if ((eo[k2] && !near1(wn, x, y)) || (en[k2] && !near1(wo, x, y))) bad++; }
+      return uni < 0.01 * zone.reduce((t, v) => t + v, 0) || bad <= 0.2 * uni;
+    };
+    const decide = U => {
+      // 2) まわりの地
+      const ring = [];
+      for (let y = Math.max(0, U.bx[1] - RW); y < Math.min(h, U.bx[3] + RW); y++) for (let x = Math.max(0, U.bx[0] - RW); x < Math.min(w, U.bx[2] + RW); x++) {
+        if (x >= U.bx[0] && x < U.bx[2] && y >= U.bx[1] && y < U.bx[3]) continue;
+        const i = y * w + x; if (ok[i]) ring.push(i);
+      }
+      if (ring.length < 8) return null;
+      const FN = fit(nd, ring), FO = fit(O, ring);
+      //   地が、まわりの半分以上を占め、ばらつきが小さい(中央値 6 以下。平らな地・グラデーションの描き方の揺れは 0〜2)ときだけ。
+      //   写真の上など、ざらつきのある地では、地のままかを確かに言えないので決めない
+      if (FN.q < 0.5 || FO.q < 0.5 || FN.mad > 6 || FO.mad > 6) return null;
+      //   地は、旧版と成果物で同じまわりの部分であること(帯の半分以上の画素が、両方の版で地)。物の境目に沿った細い所では、帯の片側(物)と
+      //   反対側(地)がほぼ半々になり、版ごとに別の側を地とみなして「地の色が変わった」としてしまうため(物のふちが動いた所など)
+      if (ring.filter(i => FN.near(i) && FO.near(i)).length < 0.5 * ring.length) return null;
+      const bgChanged = ring.reduce((t, i) => { const a = FN.at(i), c = FO.at(i); return t + Math.max(Math.abs(a[0] - c[0]), Math.abs(a[1] - c[1]), Math.abs(a[2] - c[2])); }, 0) / ring.length > Math.max(FN.tol, FO.tol);
+      // 3) 違う画素ごとに、旧版・成果物が地のままか
+      const A = [], D = [], S = [], R = [];
+      for (const i of U.px) { const ob = FO.near(i), nb = FN.near(i); (ob && !nb ? A : nb && !ob ? D : ob && nb ? S : R).push(i); }
+      const n = U.px.length;
+      // 4) 種類
+      //   足された(なくなった)物の色が、まわりの帯の、地でない画素にも5%以上あれば、まわりの物の続き(形が変わった)
+      //   (まわりの物は、旧版と成果物で色が同じ(各色16以内)画素だけで見る。同じく消えた・足された物の別の所を「続き」と数えないように。
+      //   違う画素の印では見ない: 文字の変化の所のまわりは、色が変わっていても違う画素から外してあるため)
+      const same = i => Math.abs(O[4 * i] - nd[4 * i]) <= 16 && Math.abs(O[4 * i + 1] - nd[4 * i + 1]) <= 16 && Math.abs(O[4 * i + 2] - nd[4 * i + 2]) <= 16;
+      const ext = (d, P, Fd) => { const mc = [0, 1, 2].map(c => P.map(i => d[4 * i + c]).sort((p, q) => p - q)[P.length >> 1]); return ring.filter(i => same(i) && !Fd.near(i) && Math.abs(d[4 * i] - mc[0]) <= Fd.tol && Math.abs(d[4 * i + 1] - mc[1]) <= Fd.tol && Math.abs(d[4 * i + 2] - mc[2]) <= Fd.tol).length >= 0.05 * ring.length; };
+      const imgN = photoN => photoN || placed(IN, U.bx), imgO = photoO => photoO || placed(IO, U.bx);
+      let k = null, what = null, cols = null, mix = false;
+      if (S.length >= 0.6 * n && bgChanged) { k = 'color'; what = '地'; }
+      else if (A.length >= 0.6 * n && D.length < 0.15 * n && R.length < 0.15 * n) { if (ext(nd, A, FN)) { k = 'redraw'; what = '図形・線'; } else { k = 'add'; what = imgN(photo(nd, A)) ? '画像' : '図形・線'; } }
+      else if (D.length >= 0.6 * n && A.length < 0.15 * n && R.length < 0.15 * n) { if (ext(O, D, FO)) { k = 'redraw'; what = '図形・線'; } else { k = 'del'; what = imgO(photo(O, D)) ? '画像' : '図形・線'; } }
+      else if (R.length >= 0.6 * n && A.length < 0.15 * n && D.length < 0.15 * n && (U.surf || (() => { const so = fit(O, R), sn = fit(nd, R); return so.q >= 0.7 && sn.q >= 0.7 && so.mad <= 6 && sn.mad <= 6; })())) { k = 'color'; what = '地・塗り'; }   // 一様な面のまま色だけ変わった(地・塗り。色が変わった面の塊は、面であることを fillUnits で確かめてある)
+      else if (R.length >= 0.6 * n && A.length < 0.15 * n && D.length < 0.15 * n && placed(IN, U.bx) && placed(IO, U.bx)) k = 'img';   // 置かれた画像の中身が変わった(旧版・成果物とも画像)
+      else if (R.length >= 0.6 * n && A.length < 0.15 * n && D.length < 0.15 * n && edgeSame(U.bx, U.px)) {   // 形(輪郭)はそのままで、色だけが変わった
+        //   形(輪郭)はそのままで、色だけが変わった
+        const pairs = new Map(); for (const i of R) { const key = q4(O, 4 * i) * 4096 + q4(nd, 4 * i), e = pairs.get(key); if (e) e.c++; else pairs.set(key, { c: 1, o: [O[4 * i], O[4 * i + 1], O[4 * i + 2]], n: [nd[4 * i], nd[4 * i + 1], nd[4 * i + 2]] }); }
+        k = 'color'; what = '塗り・線'; cols = [...pairs.values()].sort((a, c) => c.c - a.c).slice(0, 3).map(e => ({ o: e.o, n: e.n }));
+      }
+      else if (A.length + D.length + R.length >= 0.6 * n) { mix = true; k = imgN(photo(nd, [...A, ...R])) && imgO(photo(O, [...D, ...R])) ? 'img' : 'swap'; }   // 画像の差し替えは、旧版・成果物とも画像のときだけ
+      return k ? { k, what, cols, mix } : null;
+    };
+    //   4') 塊を1つの物とみて、確かな手がかり(地のまま・輪郭が同じ・置いた画像など)で種類が決まれば、それを使う。いくつかが混じったとしか
+    //   言えない(上の最後の場合)ときは、1つの物という見方が崩れている(色が変わった面の上の物が、面の違う画素でつながって1つの塊になるなど)
+    //   ので、塊を面と物に分け直し、それぞれの種類を決める(分けても1つなら、そのまま)
+    const acc = new Map(), put = (r, n) => { const key = r.k + (r.what || ''), e = acc.get(key) || { k: r.k, what: r.what ? [r.what] : undefined, cols: r.cols, n: 0 }; e.n += n; acc.set(key, e); };
+    for (const U of units) {
+      const r = decide(U);
+      if (r && r.mix) { const subs = split(U); if (subs.length > 1) { for (const V of subs) { const r2 = decide(V); if (r2) put(r2, V.px.length); } continue; } }
+      if (r) put(r, U.px.length);
+    }
+    //   同じ項目の中に、なくなった物と足された物が並ぶ(どちらも違う画素の15%以上)ときは、物が置き換わったとする(枠の作り直しなど)
+    const tot = [...acc.values()].reduce((t, e) => t + e.n, 0), sumK = kk => [...acc.values()].filter(e => e.k === kk);
+    const addE = sumK('add'), delE = sumK('del'), nA = addE.reduce((t, e) => t + e.n, 0), nD = delE.reduce((t, e) => t + e.n, 0);
+    if (nA > 0 && nD > 0 && nA >= 0.15 * tot && nD >= 0.15 * tot) {
+      const img = addE.some(e => (e.what || []).includes('画像')) && delE.some(e => (e.what || []).includes('画像')), key = img ? 'img' : 'swap';   // なくなった物・足された物とも画像なら差し替え
+      for (const e of [...addE, ...delE]) acc.delete(e.k + (e.what || []).join(''));
+      const e = acc.get(key) || { k: img ? 'img' : 'swap', cols: null, n: 0 }; e.n += nA + nD; acc.set(key, e);
+    }
+    //   項目の違う画素(塊にしたもの)の6割以上が同じ種類と決まったときだけ、種類を付ける(いくつもの変化がまとまった項目で、一部の塊の種類を
+    //   項目全体の種類にしないように)
+    //   ほかに並べる種類は、違う画素の1割以上を占めるものだけ
+    const all = units.reduce((t, U) => t + U.px.length, 0), out = [...acc.values()].sort((a, c) => c.n - a.n);
+    if (!out.length || out[0].n < 0.6 * all) return [];
+    return out.filter((e, i) => !i || e.n >= 0.1 * all).map(({ k, what, cols }) => ({ k, ...(what ? { what } : {}), ...(cols ? { cols } : {}) }));
+  }
+  //   種類ごとの項目の見出し(how)。画面の言い回しは ui.js の sortText
+  const SORT_HOW = x => ({ img: '旧版から画像が差し替わった所', redraw: '旧版から囲み・図形が作り替えられた所', swap: '旧版の図・図形が置き換わった所', add: `旧版になかった${(x.what || []).join('・')}が足された所`, del: `旧版の${(x.what || []).join('・')}がなくなった所`, color: `旧版から${(x.what || []).join('・')}の色が変わった所` })[x.k] || '旧版から見た目が変わった所（文字以外）';
   // ---- 移動の見分け(旧版から見た目が変わった所のうち、動かしただけの所) ----
   //   旧版をページ全体の1つの位置合わせで成果物に重ねると、ページの中で動かしたブロック・写真・アイコンなどは、元の所と移った先の両方が
   //   違いになり、違いのまとまりごとに項目が出る(動かしただけで何十件にもなる。動いたことも、中身が同じかも分からない)。
@@ -8278,13 +8509,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           }
         }
         const rel = (b, o0) => [b[0] - o0[0] * k, b[1] - o0[1] * k, b[2] - o0[0] * k, b[3] - o0[1] * k];
+        //   置かれた画像の範囲(画素): 見た目の違いが画像の差し替えかを見るのに使う(旧版の画像は、成果物の画素に写す)
+        const IMGN = soloImages((await PC.imageBoxes(newDoc, q)).map(r => r.map(v => v * k))), IMGO = soloImages((await PC.imageBoxes(oldDoc, mp.p)).map(r => PC.mapBox(mp.Tr, r).map(v => v * k)));
         for (const { box: b, text, fill, fills, other, members } of lookKinds(boxes, o)) {
           const nbPt = b.map(v => v / k), [cx, cy] = PC.center(nbPt);
           if (vis.some(r => cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3])) continue;
           const d = await pageAt(cx, cy), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], nb = rel(b, o0);
-          (d.looks || (d.looks = [])).push({ nbox: nb, pnb: members && members.length > 1 ? members.map(x => rel(x, o0)) : null, text, fill, fills: (fills || []).slice(0, 3).map(f => ({ o: f.o, n: f.n })), other, old: { p: mp.p, box: PC.mapBox(PC.invT(mp.Tr), nbPt).map(v => v * k), M: pxM(mp.Tr, o0) } });
+          (d.looks || (d.looks = [])).push({ nbox: nb, pnb: members && members.length > 1 ? members.map(x => rel(x, o0)) : null, text, fill, fills: (fills || []).slice(0, 3).map(f => ({ o: f.o, n: f.n })), other, sorts: text ? null : lookSortAt(b, NW, OI, mp.Tr, lk.m, IMGN, IMGO), old: { p: mp.p, box: PC.mapBox(PC.invT(mp.Tr), nbPt).map(v => v * k), M: pxM(mp.Tr, o0) } });
           total++;
         }
+        lk.m = null;   // 種類を決め終えたので、違う画素を手放す(メモリの上限の目安を守るため)
         //   移動した範囲: 1か所1件(動き・移動元・中身が同じか)。範囲の中で、動かして重ねても違う所は、見た目の違いとして別に出す
         //   (旧版の切り抜き・パタパタ表示は、動かした旧版の所を重ねる)。字の変化の項目のうち、範囲の中で、動かして重ねると画素まで同じもの
         //   (並びが変わって「消えた字」「旧版にない字」に分かれた、動かしただけの字)は、移動の項目に含める
@@ -8844,7 +9078,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (g.fs.length < 2) continue;
         const base = g.fs.slice().sort((a, b) => rk(a) - rk(b) || pos(a, b))[0];
         //   中の項目: 表示に使うものだけを写す(位置の順)。成果物だけで見るチェックは、その中身(j)・重さ(level)も
-        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
+        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, sorts: f.sorts, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
         const seen = new Set();
         base.pnboxes = g.bs.filter(b => { const k = b.map(Math.round).join(','); if (seen.has(k)) return false; seen.add(k); return true; });
         base.moreNboxes = []; base.nbox = PC.union(g.bs).map(Math.trunc); base.box = base.nbox.slice();
@@ -9249,9 +9483,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (x.text) f.moveText = true;
       }
       for (const x of d.looks || []) {   // 旧版から見た目が変わった所(字の見た目、または写真・図版・色・線など。文字の変化で説明できない描画の違い)
-        const f = add(p + 1, 'C3', x.nbox, x.replaced ? `${x.replaced}から移ってきた中身` : x.text || '', x.text ? '旧版から字の見た目が変わった所（色・太さ・書体など）' : x.replaced ? '旧版の中身が、移ってきた中身に置き換わった所' : x.inMove ? '旧版から移動した範囲の中で、見た目が違う所' : x.fills && x.fills.length && !x.other ? '旧版から色が変わった所（地・塗り）' : '旧版から見た目が変わった所（文字以外）', '', '', x.nbox);
+        //   種類(lookSort。足された・なくなった・画像の差し替え・囲み・図形の作り替え・色の変化)が決まったものは、それを見出しにする
+        const sk = !x.text && !x.replaced && !x.inMove && x.sorts && x.sorts.length ? x.sorts : null;
+        const f = add(p + 1, 'C3', x.nbox, x.replaced ? `${x.replaced}から移ってきた中身` : x.text || '', x.text ? '旧版から字の見た目が変わった所（色・太さ・書体など）' : x.replaced ? '旧版の中身が、移ってきた中身に置き換わった所' : x.inMove ? '旧版から移動した範囲の中で、見た目が違う所' : sk ? SORT_HOW(sk[0]) : '旧版から見た目が変わった所（文字以外）', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'look', pnboxes: x.pnb || [x.nbox], old: x.old });
-        if (!x.text && x.fills && x.fills.length) Object.assign(f, x.other ? { fills: x.fills } : { fill: x.fills[0], fills: x.fills });
+        if (sk) f.sorts = sk;
+        //   色の見本(fills)は添える。「色が変わった」の見出し(fill)は、種類を色の変化と決めたときだけ(画素の形だけでは、平らな地の上に
+        //   図形を足した・消した所も色の変化に見えるため)
+        if (!x.text && x.fills && x.fills.length) { f.fills = x.fills; if (sk && sk[0].k === 'color' && !x.other) f.fill = x.fills[0]; }
         if (x.text) f.lookText = true;
         if (x.inMove) f.inMove = true;
         if (x.replaced) Object.assign(f, { replaced: true, moreNboxes: x.more || [] });
@@ -9582,6 +9821,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.fromOld === 'look' && f.replaced) return [S.runMode === 'old' ? '前回の中身が置き換わった' : '旧版の中身が置き換わった', `ここにあった${S.runMode === 'old' ? '前回' : '旧版'}の中身（写真・図・色・線など）が成果物になく、移ってきた中身（「移動した所」の項目）になっています。なくなってよいか確認`];
     if (f.fromOld === 'look' && f.inMove) return [S.runMode === 'old' ? '前回から移動した中の違い' : '旧版から移動した中の違い', '動かした範囲の中で、動かした元の所と重ねても違う所です。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look' && f.lookText) return [S.runMode === 'old' ? '前回から字の見た目が変わった' : '旧版から字の見た目が変わった', '字は同じで、色・太さ・書体などの見た目が変わっています。意図した変更か、切り抜き（パタパタ）で確認'];
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) {   // 種類(見た目で決めたもの)。同じ所に別の種類もあれば、説明に並べる
+      const prev = S.runMode === 'old' ? '前回' : '旧版', [t, m] = sortText(f.sorts[0], prev), more = f.sorts.slice(1).map(x => sortText(x, prev)[0]);
+      return [t, `${m}${more.length ? `（同じ所で、ほかに：${more.join('・')}）` : ''}。意図した変更か、切り抜き（パタパタ）で確認`];
+    }
     if (f.fromOld === 'look' && f.fill) return [S.runMode === 'old' ? '前回から色が変わった' : '旧版から色が変わった', '地や囲みの塗りの色が変わっています（枠の範囲。上の字・線のふちの色の変わり方も含みます）。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look' && f.fills && f.fills.length) return [S.runMode === 'old' ? '前回から見た目が変わった' : '旧版から見た目が変わった', '色・写真・図・線など、文字以外の見た目が変わっています（近い所の違いをまとめて1件。枠は違う所ごと）。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look') return [S.runMode === 'old' ? '前回から見た目が変わった' : '旧版から見た目が変わった', '写真・図・色・線など、文字以外の見た目が変わっています。意図した変更か、切り抜き（パタパタ）で確認'];
@@ -9690,12 +9933,27 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.fromOld === 'look' && f.replaced) return `<div class="what">前の中身がなく、${esc(f.show)}になっています</div>`;
     if (f.fromOld === 'look' && f.inMove) return '<div class="what">動かした範囲の中で、見た目（写真・図・色・線など）が違います</div>';
     if (f.fromOld === 'look' && f.lookText) return `<div class="what">${q(f.show)}の見た目（色・太さ・書体など）が変わっています（字は同じ）</div>`;
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) {
+      const cols = f.sorts.flatMap(x => x.cols || []), fc = cols.length ? cols : f.fills || [];
+      return `<div class="what">${esc(f.sorts.map(x => sortText(x, S.runMode === 'old' ? '前回' : '旧版')[1]).join('。'))}${fc.length && f.sorts.some(x => x.k === 'color') ? `（色：${fc.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}）` : ''}</div>`;
+    }
     if (f.fromOld === 'look' && f.fill) return `<div class="what">色が変わっています：${f.fills.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}</div>`;
     if (f.fromOld === 'look' && f.fills && f.fills.length) return `<div class="what">文字以外の見た目（写真・図・線など）と色が変わっています（色：${f.fills.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}）</div>`;
     if (f.fromOld === 'look') return '<div class="what">文字以外の見た目（写真・図・色・線など）が変わっています</div>';
     if (f.kind === 'layout' || f.kind === 'image') return `<div class="what">${esc(f.show.replace(/[（）]/g, ''))}</div>`;
     if (f.cat === 'C2' || f.cat === 'A' || f.cat === 'C1') return '<div class="what">見た目が変わっています（文字データがないため、切り抜きで確認）</div>';
     return f.show ? `<div class="what">${esc(clipMid(geta(f.show)))}</div>` : '';
+  }
+  //   旧版から見た目が変わった所の種類(analyze.js の lookSort): [見出し, 説明]
+  function sortText(x, prev) {
+    const w = (x.what || []).join('・') || '図形・線';
+    if (x.k === 'img') return [`${prev}から画像が差し替わった`, '画像（写真・図）の中身が変わっています（差し替え・トリミング・大きさの変更など）'];
+    if (x.k === 'redraw') return [`${prev}から囲み・図形が作り替えられた`, `${w}の形・大きさ・位置が変わっています`];
+    if (x.k === 'swap') return [`${prev}の図・図形が置き換わった`, `${prev}の図・図形が、別の物に置き換わっています（図の差し替え、または囲み・図形の作り替え）`];
+    if (x.k === 'add') return [`${prev}になかった${w}が足された`, `${prev}になかった${w}があります`];
+    if (x.k === 'del') return [`${prev}の${w}がなくなった`, `${prev}にあった${w}がなくなっています`];
+    if (x.k === 'color') return [`${prev}から${w}の色が変わった`, `${w}の色が変わっています`];
+    return [`${prev}から見た目が変わった`, '文字以外の見た目が変わっています'];
   }
   //   色の見本(色が変わった所): 小さな四角と #rrggbb
   function hex(c) { return '#' + (c || [0, 0, 0]).map(v => Math.max(0, Math.min(255, +v || 0)).toString(16).padStart(2, '0')).join(''); }
@@ -9711,6 +9969,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.fromOld === 'look' && f.replaced) return `前の中身がなく、${f.show}になっている`;
     if (f.fromOld === 'look' && f.inMove) return '移動した範囲の中の見た目の違い（写真・図・色・線など）';
     if (f.fromOld === 'look' && f.lookText) return `「${f.show}」の見た目の変化（色・太さ・書体など。字は同じ）`;
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) { const cols = f.sorts.flatMap(x => x.cols || []); return f.sorts.map(x => sortText(x, S.runMode === 'old' ? '前回' : '旧版')[0]).join('・') + (cols.length ? `：${cols.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}` : ''); }
     if (f.fromOld === 'look' && f.fill) return `色の変化（地・塗り）：${f.fills.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}`;
     if (f.fromOld === 'look' && f.fills && f.fills.length) return `見た目の変化（写真・図・線など）と色の変化：${f.fills.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}`;
     if (f.fromOld === 'look') return '見た目の変化（写真・図・色・線など。文字以外）';

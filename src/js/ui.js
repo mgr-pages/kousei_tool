@@ -157,6 +157,10 @@
     if (f.fromOld === 'look' && f.replaced) return [S.runMode === 'old' ? '前回の中身が置き換わった' : '旧版の中身が置き換わった', `ここにあった${S.runMode === 'old' ? '前回' : '旧版'}の中身（写真・図・色・線など）が成果物になく、移ってきた中身（「移動した所」の項目）になっています。なくなってよいか確認`];
     if (f.fromOld === 'look' && f.inMove) return [S.runMode === 'old' ? '前回から移動した中の違い' : '旧版から移動した中の違い', '動かした範囲の中で、動かした元の所と重ねても違う所です。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look' && f.lookText) return [S.runMode === 'old' ? '前回から字の見た目が変わった' : '旧版から字の見た目が変わった', '字は同じで、色・太さ・書体などの見た目が変わっています。意図した変更か、切り抜き（パタパタ）で確認'];
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) {   // 種類(見た目で決めたもの)。同じ所に別の種類もあれば、説明に並べる
+      const prev = S.runMode === 'old' ? '前回' : '旧版', [t, m] = sortText(f.sorts[0], prev), more = f.sorts.slice(1).map(x => sortText(x, prev)[0]);
+      return [t, `${m}${more.length ? `（同じ所で、ほかに：${more.join('・')}）` : ''}。意図した変更か、切り抜き（パタパタ）で確認`];
+    }
     if (f.fromOld === 'look' && f.fill) return [S.runMode === 'old' ? '前回から色が変わった' : '旧版から色が変わった', '地や囲みの塗りの色が変わっています（枠の範囲。上の字・線のふちの色の変わり方も含みます）。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look' && f.fills && f.fills.length) return [S.runMode === 'old' ? '前回から見た目が変わった' : '旧版から見た目が変わった', '色・写真・図・線など、文字以外の見た目が変わっています（近い所の違いをまとめて1件。枠は違う所ごと）。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look') return [S.runMode === 'old' ? '前回から見た目が変わった' : '旧版から見た目が変わった', '写真・図・色・線など、文字以外の見た目が変わっています。意図した変更か、切り抜き（パタパタ）で確認'];
@@ -265,12 +269,27 @@
     if (f.fromOld === 'look' && f.replaced) return `<div class="what">前の中身がなく、${esc(f.show)}になっています</div>`;
     if (f.fromOld === 'look' && f.inMove) return '<div class="what">動かした範囲の中で、見た目（写真・図・色・線など）が違います</div>';
     if (f.fromOld === 'look' && f.lookText) return `<div class="what">${q(f.show)}の見た目（色・太さ・書体など）が変わっています（字は同じ）</div>`;
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) {
+      const cols = f.sorts.flatMap(x => x.cols || []), fc = cols.length ? cols : f.fills || [];
+      return `<div class="what">${esc(f.sorts.map(x => sortText(x, S.runMode === 'old' ? '前回' : '旧版')[1]).join('。'))}${fc.length && f.sorts.some(x => x.k === 'color') ? `（色：${fc.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}）` : ''}</div>`;
+    }
     if (f.fromOld === 'look' && f.fill) return `<div class="what">色が変わっています：${f.fills.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}</div>`;
     if (f.fromOld === 'look' && f.fills && f.fills.length) return `<div class="what">文字以外の見た目（写真・図・線など）と色が変わっています（色：${f.fills.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}）</div>`;
     if (f.fromOld === 'look') return '<div class="what">文字以外の見た目（写真・図・色・線など）が変わっています</div>';
     if (f.kind === 'layout' || f.kind === 'image') return `<div class="what">${esc(f.show.replace(/[（）]/g, ''))}</div>`;
     if (f.cat === 'C2' || f.cat === 'A' || f.cat === 'C1') return '<div class="what">見た目が変わっています（文字データがないため、切り抜きで確認）</div>';
     return f.show ? `<div class="what">${esc(clipMid(geta(f.show)))}</div>` : '';
+  }
+  //   旧版から見た目が変わった所の種類(analyze.js の lookSort): [見出し, 説明]
+  function sortText(x, prev) {
+    const w = (x.what || []).join('・') || '図形・線';
+    if (x.k === 'img') return [`${prev}から画像が差し替わった`, '画像（写真・図）の中身が変わっています（差し替え・トリミング・大きさの変更など）'];
+    if (x.k === 'redraw') return [`${prev}から囲み・図形が作り替えられた`, `${w}の形・大きさ・位置が変わっています`];
+    if (x.k === 'swap') return [`${prev}の図・図形が置き換わった`, `${prev}の図・図形が、別の物に置き換わっています（図の差し替え、または囲み・図形の作り替え）`];
+    if (x.k === 'add') return [`${prev}になかった${w}が足された`, `${prev}になかった${w}があります`];
+    if (x.k === 'del') return [`${prev}の${w}がなくなった`, `${prev}にあった${w}がなくなっています`];
+    if (x.k === 'color') return [`${prev}から${w}の色が変わった`, `${w}の色が変わっています`];
+    return [`${prev}から見た目が変わった`, '文字以外の見た目が変わっています'];
   }
   //   色の見本(色が変わった所): 小さな四角と #rrggbb
   function hex(c) { return '#' + (c || [0, 0, 0]).map(v => Math.max(0, Math.min(255, +v || 0)).toString(16).padStart(2, '0')).join(''); }
@@ -286,6 +305,7 @@
     if (f.fromOld === 'look' && f.replaced) return `前の中身がなく、${f.show}になっている`;
     if (f.fromOld === 'look' && f.inMove) return '移動した範囲の中の見た目の違い（写真・図・色・線など）';
     if (f.fromOld === 'look' && f.lookText) return `「${f.show}」の見た目の変化（色・太さ・書体など。字は同じ）`;
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) { const cols = f.sorts.flatMap(x => x.cols || []); return f.sorts.map(x => sortText(x, S.runMode === 'old' ? '前回' : '旧版')[0]).join('・') + (cols.length ? `：${cols.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}` : ''); }
     if (f.fromOld === 'look' && f.fill) return `色の変化（地・塗り）：${f.fills.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}`;
     if (f.fromOld === 'look' && f.fills && f.fills.length) return `見た目の変化（写真・図・線など）と色の変化：${f.fills.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}`;
     if (f.fromOld === 'look') return '見た目の変化（写真・図・色・線など。文字以外）';

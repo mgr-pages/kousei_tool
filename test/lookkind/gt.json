@@ -1,0 +1,512 @@
+{
+ "note": "test/lookkind/make.py で作った old.pdf → new.pdf の、ます目ごとの変化の種類(架空)",
+ "cells": [
+  {
+   "id": "K1",
+   "page": 1,
+   "change": "add_shape",
+   "bg": "white",
+   "want": "add",
+   "box": [
+    40,
+    105,
+    190,
+    235
+   ]
+  },
+  {
+   "id": "K2",
+   "page": 1,
+   "change": "add_shape",
+   "bg": "flat",
+   "want": "add",
+   "box": [
+    235,
+    105,
+    385,
+    235
+   ]
+  },
+  {
+   "id": "K3",
+   "page": 1,
+   "change": "add_shape",
+   "bg": "grad",
+   "want": "add",
+   "box": [
+    430,
+    105,
+    580,
+    235
+   ]
+  },
+  {
+   "id": "K4",
+   "page": 1,
+   "change": "add_shape",
+   "bg": "photo",
+   "want": "add",
+   "box": [
+    625,
+    105,
+    775,
+    235
+   ]
+  },
+  {
+   "id": "K5",
+   "page": 1,
+   "change": "del_shape",
+   "bg": "white",
+   "want": "del",
+   "box": [
+    40,
+    280,
+    190,
+    410
+   ]
+  },
+  {
+   "id": "K6",
+   "page": 1,
+   "change": "del_shape",
+   "bg": "flat",
+   "want": "del",
+   "box": [
+    235,
+    280,
+    385,
+    410
+   ]
+  },
+  {
+   "id": "K7",
+   "page": 1,
+   "change": "del_shape",
+   "bg": "grad",
+   "want": "del",
+   "box": [
+    430,
+    280,
+    580,
+    410
+   ]
+  },
+  {
+   "id": "K8",
+   "page": 1,
+   "change": "del_shape",
+   "bg": "photo",
+   "want": "del",
+   "box": [
+    625,
+    280,
+    775,
+    410
+   ]
+  },
+  {
+   "id": "K9",
+   "page": 1,
+   "change": "add_line",
+   "bg": "white",
+   "want": "add",
+   "box": [
+    40,
+    455,
+    190,
+    585
+   ]
+  },
+  {
+   "id": "K10",
+   "page": 1,
+   "change": "add_line",
+   "bg": "flat",
+   "want": "add",
+   "box": [
+    235,
+    455,
+    385,
+    585
+   ]
+  },
+  {
+   "id": "K11",
+   "page": 1,
+   "change": "add_line",
+   "bg": "grad",
+   "want": "add",
+   "box": [
+    430,
+    455,
+    580,
+    585
+   ]
+  },
+  {
+   "id": "K12",
+   "page": 1,
+   "change": "add_line",
+   "bg": "photo",
+   "want": "add",
+   "box": [
+    625,
+    455,
+    775,
+    585
+   ]
+  },
+  {
+   "id": "K13",
+   "page": 1,
+   "change": "del_line",
+   "bg": "white",
+   "want": "del",
+   "box": [
+    40,
+    630,
+    190,
+    760
+   ]
+  },
+  {
+   "id": "K14",
+   "page": 1,
+   "change": "del_line",
+   "bg": "flat",
+   "want": "del",
+   "box": [
+    235,
+    630,
+    385,
+    760
+   ]
+  },
+  {
+   "id": "K15",
+   "page": 1,
+   "change": "del_line",
+   "bg": "grad",
+   "want": "del",
+   "box": [
+    430,
+    630,
+    580,
+    760
+   ]
+  },
+  {
+   "id": "K16",
+   "page": 1,
+   "change": "del_line",
+   "bg": "photo",
+   "want": "del",
+   "box": [
+    625,
+    630,
+    775,
+    760
+   ]
+  },
+  {
+   "id": "K17",
+   "page": 1,
+   "change": "img_swap",
+   "bg": "white",
+   "want": "img",
+   "box": [
+    40,
+    805,
+    190,
+    935
+   ]
+  },
+  {
+   "id": "K18",
+   "page": 1,
+   "change": "img_swap",
+   "bg": "flat",
+   "want": "img",
+   "box": [
+    235,
+    805,
+    385,
+    935
+   ]
+  },
+  {
+   "id": "K19",
+   "page": 1,
+   "change": "img_swap",
+   "bg": "grad",
+   "want": "img",
+   "box": [
+    430,
+    805,
+    580,
+    935
+   ]
+  },
+  {
+   "id": "K20",
+   "page": 1,
+   "change": "img_resize",
+   "bg": "white",
+   "want": "img",
+   "box": [
+    625,
+    805,
+    775,
+    935
+   ]
+  },
+  {
+   "id": "K21",
+   "page": 1,
+   "change": "img_resize",
+   "bg": "flat",
+   "want": "img",
+   "box": [
+    40,
+    980,
+    190,
+    1110
+   ]
+  },
+  {
+   "id": "K22",
+   "page": 1,
+   "change": "img_resize",
+   "bg": "grad",
+   "want": "img",
+   "box": [
+    235,
+    980,
+    385,
+    1110
+   ]
+  },
+  {
+   "id": "K23",
+   "page": 1,
+   "change": "shape_resize",
+   "bg": "white",
+   "want": "redraw",
+   "box": [
+    430,
+    980,
+    580,
+    1110
+   ]
+  },
+  {
+   "id": "K24",
+   "page": 1,
+   "change": "shape_resize",
+   "bg": "flat",
+   "want": "redraw",
+   "box": [
+    625,
+    980,
+    775,
+    1110
+   ]
+  },
+  {
+   "id": "K25",
+   "page": 2,
+   "change": "shape_resize",
+   "bg": "grad",
+   "want": "redraw",
+   "box": [
+    40,
+    105,
+    190,
+    235
+   ]
+  },
+  {
+   "id": "K26",
+   "page": 2,
+   "change": "shape_resize",
+   "bg": "photo",
+   "want": "redraw",
+   "box": [
+    235,
+    105,
+    385,
+    235
+   ]
+  },
+  {
+   "id": "K27",
+   "page": 2,
+   "change": "frame_rework",
+   "bg": "white",
+   "want": "redraw",
+   "box": [
+    430,
+    105,
+    580,
+    235
+   ]
+  },
+  {
+   "id": "K28",
+   "page": 2,
+   "change": "frame_rework",
+   "bg": "flat",
+   "want": "redraw",
+   "box": [
+    625,
+    105,
+    775,
+    235
+   ]
+  },
+  {
+   "id": "K29",
+   "page": 2,
+   "change": "frame_rework",
+   "bg": "grad",
+   "want": "redraw",
+   "box": [
+    40,
+    280,
+    190,
+    410
+   ]
+  },
+  {
+   "id": "K30",
+   "page": 2,
+   "change": "frame_rework",
+   "bg": "photo",
+   "want": "redraw",
+   "box": [
+    235,
+    280,
+    385,
+    410
+   ]
+  },
+  {
+   "id": "K31",
+   "page": 2,
+   "change": "shape_recolor",
+   "bg": "white",
+   "want": "color",
+   "box": [
+    430,
+    280,
+    580,
+    410
+   ]
+  },
+  {
+   "id": "K32",
+   "page": 2,
+   "change": "shape_recolor",
+   "bg": "flat",
+   "want": "color",
+   "box": [
+    625,
+    280,
+    775,
+    410
+   ]
+  },
+  {
+   "id": "K33",
+   "page": 2,
+   "change": "shape_recolor",
+   "bg": "grad",
+   "want": "color",
+   "box": [
+    40,
+    455,
+    190,
+    585
+   ]
+  },
+  {
+   "id": "K34",
+   "page": 2,
+   "change": "shape_recolor",
+   "bg": "photo",
+   "want": "color",
+   "box": [
+    235,
+    455,
+    385,
+    585
+   ]
+  },
+  {
+   "id": "K35",
+   "page": 2,
+   "change": "bg_recolor_flat",
+   "bg": "flat",
+   "want": "color",
+   "box": [
+    430,
+    455,
+    580,
+    585
+   ]
+  },
+  {
+   "id": "K36",
+   "page": 2,
+   "change": "bg_recolor_grad",
+   "bg": "grad",
+   "want": "color",
+   "box": [
+    625,
+    455,
+    775,
+    585
+   ]
+  },
+  {
+   "id": "K37",
+   "page": 2,
+   "change": "block_move",
+   "bg": "white",
+   "want": "move",
+   "box": [
+    40,
+    630,
+    190,
+    760
+   ]
+  },
+  {
+   "id": "K38",
+   "page": 2,
+   "change": "panel_recolor_mix",
+   "bg": "white",
+   "want": "color",
+   "box": [
+    235,
+    630,
+    385,
+    760
+   ]
+  },
+  {
+   "id": "K39",
+   "page": 2,
+   "change": "panel_recolor_band",
+   "bg": "white",
+   "want": "color",
+   "box": [
+    430,
+    630,
+    580,
+    760
+   ]
+  }
+ ]
+}
