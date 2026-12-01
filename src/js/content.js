@@ -82,8 +82,10 @@
     byDoc.set(pno, out);
     return out;
   };
-  //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 同じ字(照合用の字)で、字の並ぶ線の高さの差が字の大きさの半分以内の
-  //   ものを、前から順に探す。当たった字は、左右の位置を描画の命令のものにする。当たらない字は割り振りのまま
+  //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 同じ字(照合用の字)で、字の並ぶ線の高さの差が字の大きさの半分以内、
+  //   左右がその字の文字列の範囲(字の大きさの半分の余裕)にあるものを、前から順に探す(重ねて描いた文字列は、ページの文字データでは1つにして
+  //   あるので、描画の命令の字のほうが多い。範囲を見ないと、重ねて描いた2回目の字を、次の文字列の同じ字に当ててしまう)。当たった字は、左右の位置を
+  //   描画の命令のものにする。当たらない字は割り振りのまま
   const placeGlyphs = (chars, items, G) => {
     if (!G || !G.length) return;
     let p = 0;
@@ -92,7 +94,7 @@
       //   (先の16字に見つからなければ 400字まで探す: 重ねて描いた文字列は、ページの文字データでは1つにしてあるため、描画の命令の字が多い)
       for (const lim of [16, 400]) {
         let hit = -1;
-        for (let t = p; t < G.length && t < p + lim; t++) if (G[t].k === c.k && Math.abs(G[t].y - it.bl) <= 0.5 * it.size) { hit = t; break; }
+        for (let t = p; t < G.length && t < p + lim; t++) if (G[t].k === c.k && Math.abs(G[t].y - it.bl) <= 0.5 * it.size && G[t].x0 >= it.box[0] - 0.5 * it.size && G[t].x1 <= it.box[2] + 0.5 * it.size) { hit = t; break; }
         if (hit >= 0) { c.box = [G[hit].x0, c.box[1], G[hit].x1, c.box[3]]; p = hit + 1; break; }
       }
     }
@@ -167,7 +169,7 @@
     // 仕上がりの範囲(trim)・裁ち落としの範囲(bleed)。PDFに書かれていなければ null
     const bx = page.pcBoxes, vr = r => { const p = vp.convertToViewportRectangle(r); return [Math.min(p[0], p[2]), Math.min(p[1], p[3]), Math.max(p[0], p[2]), Math.max(p[1], p[3])]; };
     const trim = bx && bx.TrimBox ? vr(bx.TrimBox) : null, bleed = bx && bx.BleedBox ? vr(bx.BleedBox) : null;
-    //   字の並びは、PDFの中に書かれた順によらず、字の位置から読む順に並べ直す(layout.js の PC.readingOrder)
+    //   字の並びは、PDFの中に書かれた順がばらばらのページだけ、字の位置から読む順に並べ直す(layout.js の PC.readingOrder)
     if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items, chars });
     const map = []; let n = 0; drop.forEach((x, k) => { map[k] = x ? -1 : n++; });
     return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })) });
@@ -283,19 +285,10 @@
   //   同じ行でも全角の空白や1字分以上のすき間がある所(「締切日　2027年…」のような見出しと中身)は切る(デザインで別々に配置されることが多いため)
   //   返り値: [[開始, 終了), ...]。大きすぎるまとまりは maxLen 字ごとに切る
   PC.blocksOf = (cs, items, maxLen = 400) => {
-    //   読む順を組み立てたページの字(layout.js の PC.readingOrder。段落の番号 rpara がある)は、その段落で切る(段落を、字の位置から1回だけ
-    //   組み立てたものに合わせる。PDFの中で隣り合う2字の位置から、ここで別に推し量らない)。同じ行の中で、全角の空白・字の大きさ(FIELD)以上の
-    //   空きがある所も切る(見出しと中身・表の欄。下の決まりと同じ)。読む順のない字(OCRで足した字など)を含む並びは、下の決まりで切る
-    if (cs.length && cs.every(c => c.rpara != null)) {
-      const out = []; let s = 0;
-      for (let k = 1; k < cs.length; k++) {
-        const p = cs[k - 1], q = cs[k], it = items[q.it] || {}, z = Math.min((items[p.it] || {}).size || 1, it.size || 1);
-        const gap = it.vert ? q.box[1] - p.box[3] : q.box[0] - p.box[2], spaced = q.brk || (p.rline === q.rline && gap >= 0.9 * z);
-        if (q.rpara !== p.rpara || spaced || k - s >= maxLen) { out.push([s, k]); s = k; }
-      }
-      if (cs.length > s) out.push([s, cs.length]);
-      return out;
-    }
+    //   (字の並びは、layout.js の PC.readingOrder で読む順にしてある(書いた順がばらばらのページだけ並べ直す)。その段落(rpara)では切らない: PC.readingOrder の行のかけらは、
+    //   表の1行を書いた順に続けて書いたものを1つにする(行の中の読む順を保つため)ので、表の行どうしが「次の行」で1つの段落になる。それで切ると、
+    //   行の終わりの欄と次の行の始めの欄が1つのまとまりになり、欄を単位に探すチェック(品番と価格の組など)が崩れる(価格・計算のチェックの試験で
+    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の決まりは段落と同じ))
     const out = []; let s = 0, bx = null;
     for (let k = 0; k < cs.length; k++) {
       if (k > s) {

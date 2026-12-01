@@ -57,10 +57,12 @@
     return { toks, lines: out };
   };
 
-  // ---- 読む順: ページの字(PC.pageText の chars)を、PDFの中に書かれた順によらず、字の位置から並べ直す ----
+  // ---- 読む順: ページの字(PC.pageText の chars)の読む順を決める。PDFの中の書いた順が使えるページはそのまま、ばらばらのページは字の位置から並べ直す ----
   //   PDFの中の字の順(書き出したソフトが書いた順)は、読む順とは限らない(1字ずつ・まとまりごとにばらばらの順で書かれることがある)。
   //   照合の部品は、字の並びを読む順として使う(段落の切れ目・語の切れ目・原稿の文の探し方・差し込みの値の探し方)ので、ここで1回だけ組み立てる:
   //   ・行: 横組みは基準線(PDFに書かれた確かな位置。字の大きさの SAME 以内)、縦組みは字の列の中心(同じく)でまとめ、行の中は字の並ぶ向きに並べる。
+  //     行の字は、となりの字と重ならない(字詰めでわずかに重なるだけ)ので、同じ基準線でも、ほかの文字列の字と、字の並ぶ向きに重なりの合計が
+  //     字の大きさ(小さいほう)の LAYER 倍を超えて重なる文字列は、別の行にする(行の上に重ねて置いた文字列: 書き込みの見本など)。
   //     字の間が字の大きさ以上(FIELD)空く所は別のかけら(段の間・別に置いた欄)。ただし、PDFの中で続けて書かれた字(書いた順でとなり)は、空きに
   //     よらずつなぐ(表の1行を欄ごとに続けて書いたもの。書き出したソフトが同じ行として書いた。段組みの段は、ふつう段ごとに書かれるので、
   //     左の段の行と右の段の行が書いた順でとなりになることはない)
@@ -70,24 +72,39 @@
   //     枠の中の行は続けて書かれる)ので、この割合はほぼ1になる。書いた順がでたらめなら、たまたま3つ以内に入る割合(3 ÷ (かけらの数 − 1))ほどに
   //     なる。組が5つ以上あって、この割合が、でたらめなときの割合と1の中間に満たないページは、書いた順がばらばらとみなす。行の中で左右にとなり合う
   //     字が、書いた順でもとなり合っている割合(書いた順に書かれていれば ほぼ1、1字ずつばらばらなら ほぼ0)が中間(0.5)に満たないページ(字の組が
-  //     20以上)も同じ(段落の行の組が少ないページでも見分けられるように)。書いた順がばらばらのページは、位置だけで読む:
-  //     同じ基準線の上のかけらは1つの行として字の並ぶ向きに読み(表の行・名刺の「T　電話番号」。表の欄と段組みの段は位置だけでは見分けられないので、
-  //     行として読む)、段落は上から(同じ高さなら左から)並べる。書いた順が使えるページは、かけらをつながず、段落どうしの順は書いた順にする
-  //     (見開きの左右のページ・段の間が狭い索引でも、段ごとに書かれた順で読む)
-  //   ・上付き・下付きの小さな字(字の大きさが SUP 倍以下)は、上下が重なる行(字の高さの3割以上)に入れる(注記の番号など。行の中の字として読む)
+  //     20以上)も同じ(段落の行の組が少ないページでも見分けられるように)。
+  //     書いた順が使えるページは、書いた順のまま読む(並べ直さない)。書いた順は、同じ文書の版を重ねて物を動かしても変わらない。位置で組み立てると、
+  //     行の上に重ねて置いた字・詰めて置いた約物・散らばった書き込みなどで、順が崩れたり、旧版と成果物で配置が少し違うだけで順が変わったりした。
+  //     書いた順がばらばらのページだけ、位置から読む順を組み立てる: 同じ基準線の上のかけらは1つの行として字の並ぶ向きに読み(表の行・名刺の
+  //     「T　電話番号」。表の欄と段組みの段は位置だけでは見分けられないので、行として読む)、段落は上から(同じ高さなら左から)並べる
+  //   ・上付き・下付きの小さな字(字の大きさが SUP 倍以下)は、上下が重なる行(字の高さの3割以上)に入れる(注記の番号など。行の中の字として読む)。
+  //     行の字と重なる小さな字(上と同じ決まり。ルビ・行の上に重ねて置いた字)は入れない
   //   ・段落: かけら L の次の行は、L の下(字の大きさの STEP 以上下がる)で、間が字の大きさの NEXT 未満、左右が重なり(字1つ分の余裕)、字の大きさが
   //     近い(SUP 倍から 1/SUP 倍)かけらのうち、いちばん近いもの(互いにいちばん近いときだけ。縦組みは左の列)。PC.blocksOf の「次の行」と同じ決まりを、
   //     書いた順でなく位置の上で使う
-  //   ・段落どうしの順は、PDFの中で書かれた順(段落の字のいちばん早い順番)。デザインの上で別々に置かれたまとまりの順は、位置だけでは決まらない
-  //     (表の欄と段組みの段を見分けられない)ため、書き出したソフトの順を使う
+  //   ・行の中の字の順: 1つの文字列の中は書いた順、別の文字列の字どうしは字の中心の位置の順
   //   字の前の空き(sp・brk)は、PDFの中の前の字が並べ直したあとも前の字なら、そのまま使う。そうでなければ、同じ行の中では字の間の空き
   //   (字の大きさの JOIN を超えれば sp、FIELD 以上なら brk)、かけらの頭では、前と別の段落なら brk
   //   返り値: T(chars を並べ直したもの。並べ直す必要がなければそのまま)。chars に rline(行のかけらの番号)・rpara(段落の番号)を付ける
-  const NEXT = 1.5, STEP = 0.3, SUP = 0.8;
+  const NEXT = 1.5, STEP = 0.3, SUP = 0.8, LAYER = 0.8;
+  //   2つの字の集まりの、字の並ぶ向きの重なりの長さの合計(a0・a1: 字の並ぶ向きの始まり・終わり)
+  const overlap = (A, B, a0, a1) => { let s = 0; for (const j of A) for (const i of B) { const o = Math.min(a1(j), a1(i)) - Math.max(a0(j), a0(i)); if (o > 0) s += o; } return s; };
   PC.readingOrder = T => {
     const C = T.chars, I = T.items, n = C.length;
     if (!n) return T;
     const itm = j => I[C[j].it] || {}, sz = j => itm(j).size || 1;
+    //   行の中の字の順: 1つの文字列の中の字は書いた順(文字列は、書いた順に字の並ぶ向きへ置かれる。字詰めで前の字の枠に重ねて置いた約物も)。
+    //   別の文字列の字どうしは、字の中心の位置の順(約物は字の枠の片側にだけ字があり、詰めて置くと枠の始まりの順が読む順と逆になるため)
+    const lineOrder = (js, a0, a1) => {
+      const by = new Map(); for (const j of js) { const k = C[j].it; if (!by.has(k)) by.set(k, []); by.get(k).push(j); }
+      const qs = [...by.values()].map(q => q.sort((p, r) => p - r)), at = qs.map(() => 0), mid = j => (a0(j) + a1(j)) / 2, out = [];
+      for (let t = 0; t < js.length; t++) {
+        let b = -1;
+        for (let u = 0; u < qs.length; u++) if (at[u] < qs[u].length && (b < 0 || mid(qs[u][at[u]]) < mid(qs[b][at[b]]) || (mid(qs[u][at[u]]) === mid(qs[b][at[b]]) && qs[u][at[u]] < qs[b][at[b]]))) b = u;
+        out.push(qs[b][at[b]++]);
+      }
+      return out;
+    };
     const H = [], V = [], R = [];
     for (let j = 0; j < n; j++) { const it = itm(j); (it.vert ? V : it.bl != null ? H : R).push(j); }
     const segs = [], rowOf = [];   // rowOf: かけらの基準線(縦組みは字の列)の組の番号
@@ -101,14 +118,25 @@
         g = { k: key(j), z: sz(j), js: [j] }; groups.push(g);
       }
       for (const G of groups) {
-        const gid = ++row, js = G.js.sort((p, q) => a0(p) - a0(q) || p - q);
-        let cur = [js[0]];
-        for (let t = 1; t < js.length; t++) {
-          const p = js[t - 1], q = js[t], z = Math.max(sz(p), sz(q)), gap = a0(q) - a1(p);
-          if (gap >= FIELD * z && Math.abs(p - q) !== 1) { segs.push(cur); rowOf.push(gid); cur = []; }
-          cur.push(q);
+        //   同じ基準線でも、字が重なる文字列は同じ行にしない(行の字は、となりの字と重ならないか、字詰めでわずかに重なるだけ。重なるのは、
+        //   行の上に重ねて置いた別の文字列: 書き込みの見本など)。文字列を書いた順に、字の重なりが LAYER 以下の重ね(層)に入れる
+        const byIt = new Map();
+        for (const j of G.js) { const k = C[j].it; if (!byIt.has(k)) byIt.set(k, []); byIt.get(k).push(j); }
+        const layers = [];
+        for (const js of [...byIt.values()].sort((p, q) => Math.min(...p) - Math.min(...q))) {
+          const z = Math.min(...js.map(sz)), L = layers.find(L => overlap(js, L.js, a0, a1) <= LAYER * Math.min(z, L.z));
+          if (L) { L.js.push(...js); L.z = Math.min(L.z, z); } else layers.push({ js: js.slice(), z });
         }
-        segs.push(cur); rowOf.push(gid);
+        for (const L of layers) {
+          const gid = ++row, js = lineOrder(L.js, a0, a1);
+          let cur = [js[0]];
+          for (let t = 1; t < js.length; t++) {
+            const p = js[t - 1], q = js[t], z = Math.max(sz(p), sz(q)), gap = a0(q) - a1(p);
+            if (gap >= FIELD * z && Math.abs(p - q) !== 1) { segs.push(cur); rowOf.push(gid); cur = []; }
+            cur.push(q);
+          }
+          segs.push(cur); rowOf.push(gid);
+        }
       }
     };
     lineUp(H, j => itm(j).bl, j => C[j].box[0], j => C[j].box[2]);
@@ -149,17 +177,20 @@
       if (!A || A.o === 'r' || A.o !== B.o || A.row !== B.row) continue;
       A.js = A.js.concat(B.js); A.b = PC.union([A.b, B.b]); A.first = Math.min(A.first, B.first); live[t] = false;
     }
-    //   上付き・下付き: 小さな字のかけらを、上下が重なる大きな字の行に入れる(横組みだけ)
+    //   上付き・下付き: 小さな字のかけらを、上下が重なる大きな字の行に入れる(横組みだけ)。上付き・下付きは行の字の流れの中にある(行の字の
+    //   間・端に置かれ、行の字と左右に重ならない)ので、行の字と左右に重なる小さな字(行の上に重ねて置いた字: ルビ・書き込みの見本など)は入れない
+    //   (入れると、行の字と左右の位置で並べたときに、2つの文が1字ずつ混ざる)
+    const x0 = j => C[j].box[0], x1 = j => C[j].box[2], cross = (s, m) => overlap(s.js, m.js, x0, x1) > LAYER * s.z;
     for (const s of S) {
       if (s.o !== 'h' || !live[s.id]) continue;
       let best = null, bo = 0;
       for (const m of S) {
         if (m === s || !live[m.id] || m.o !== 'h' || s.z > SUP * m.z) continue;
         const ov = Math.min(s.b[3], m.b[3]) - Math.max(s.b[1], m.b[1]);
-        if (ov < 0.3 * (s.b[3] - s.b[1]) || s.b[0] < m.b[0] - m.z || s.b[2] > m.b[2] + m.z) continue;
-        if (ov > bo) { bo = ov; best = m; }
+        if (ov < 0.3 * (s.b[3] - s.b[1]) || s.b[0] < m.b[0] - m.z || s.b[2] > m.b[2] + m.z || ov <= bo || cross(s, m)) continue;
+        bo = ov; best = m;
       }
-      if (best) { best.js = best.js.concat(s.js).sort((p, q) => C[p].box[0] - C[q].box[0] || p - q); best.b = PC.union([best.b, s.b]); best.first = Math.min(best.first, s.first); live[s.id] = false; }
+      if (best) { best.js = lineOrder(best.js.concat(s.js), x0, x1); best.b = PC.union([best.b, s.b]); best.first = Math.min(best.first, s.first); live[s.id] = false; }
     }
     const L = S.filter(s => live[s.id]);
     //   段落: 次の行(互いにいちばん近いものだけ)
@@ -170,15 +201,15 @@
       while (x && guard++ < L.length) { P.push(x); const y = nxt.get(x); x = y && prv.get(y) === x ? y : null; }
       paras.push(P);
     }
-    //   段落どうしの順: 書いた順が使えるページは書いた順、ばらばらのページは上から(同じ高さなら左から)
-    if (ordered) paras.sort((p, q) => Math.min(...p.map(s => s.first)) - Math.min(...q.map(s => s.first)));
-    else paras.sort((p, q) => (p[0].b[1] - q[0].b[1]) || (p[0].b[0] - q[0].b[0]));
+    //   段落どうしの順(書いた順がばらばらのページ): 上から(同じ高さなら左から)
+    paras.sort((p, q) => (p[0].b[1] - q[0].b[1]) || (p[0].b[0] - q[0].b[0]));
     //   並べ直した順と、字の前の空き
     const order = [], line = new Int32Array(n), para = new Int32Array(n), rowc = new Int32Array(n);
     paras.forEach((P, pi) => P.forEach(s => s.js.forEach(j => { order.push(j); line[j] = s.id; para[j] = pi; rowc[j] = s.row; })));
     const ro = { follow, pairs: L0.length, adj, charPairs: cp, ordered };   // 書いた順が使えるかの数(調べるとき・知らせに使う)
     if (order.length !== n) return { ...T, ro };   // (念のため: 数が合わなければ並べ直さない)
-    if (order.every((j, t) => j === t)) { C.forEach((c, j) => { c.rline = line[j]; c.rpara = para[j]; }); return { ...T, ro }; }
+    //   書いた順が使えるページは、書いた順のまま読む(行・段落の番号だけ付ける)
+    if (ordered || order.every((j, t) => j === t)) { C.forEach((c, j) => { c.rline = line[j]; c.rpara = para[j]; }); return { ...T, ro }; }
     const out = order.map((j, t) => {
       const c = { ...C[j], rline: line[j], rpara: para[j] };
       const p = t ? order[t - 1] : -1;

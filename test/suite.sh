@@ -137,7 +137,7 @@ wait
 #   索引・価格表の組み方の一覧(test/index/variants.py。17通り。品番と値の組み方・値の種類・件数・ページ数を変えたもの。合格の基準)
 bash test/index/run_variants.sh "$DATA/index/variants" "$OUT/index_variants"
 #   文章の照合の組み方の一覧(test/textvar/make.py。11通りの字の書き方 × 旧版＋成果物・同じレイアウトのPDF原稿・テキストの原稿)と、
-#   差し込み印刷の組み方の一覧(test/mergevar/make.py。7通り)。どちらも合格の基準(見逃し0・余分な検出0)
+#   差し込み印刷の組み方の一覧(test/mergevar/make.py。7通り)。どちらも合格の基準(見逃し0・余分な検出0。文章の照合は、見つけた直しの中身も合うこと)
 bash test/textvar/run.sh "$DATA/textvar" "$OUT/textvar" > "$OUT/textvar.txt" 2>&1
 bash test/mergevar/run.sh "$DATA/mergevar" "$OUT/mergevar" > "$OUT/mergevar.txt" 2>&1
 #   架空のPDFに誤りを無作為に入れる試験(成績を出す。採点は test/realcheck/evaluate.py)
