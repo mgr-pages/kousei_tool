@@ -128,8 +128,8 @@ run "$I/annot.pdf" "$I/new.pdf" imgonly_mk_annot_new &
 run "$I/redflat.pdf" "$I/old.pdf" imgonly_mk_redflat_old &
 #   旧版から動かしただけの所(同じページの中で動かしたブロック・旧版の別のページから移したブロック。test/move/make.py。採点は test/move/evaluate.py)
 OLD="$DATA/move/old.pdf" run - "$DATA/move/new.pdf" move &
-#   旧版から見た目が変わった所の種類(追加・削除・画像の差し替え・作り替え・色の変化を、白地・色の地・グラデーション・写真の上に置いたもの。
-#   test/lookkind/make.py。採点は test/lookkind/evaluate.py。違う種類 0 が合格の基準)
+#   旧版から見た目が変わった所の種類(追加・削除・画像の差し替え・作り替え・色の変化を、白地・色の地・グラデーション・写真の上に置いたものと、
+#   色が変わったパネルの上でほかの物も変わる所。test/lookkind/make.py。採点は test/lookkind/evaluate.py。違う種類 0 が合格の基準)
 OLD="$DATA/lookkind/old.pdf" run - "$DATA/lookkind/new.pdf" lookkind &
 wait
 #   索引・価格表の組み方の一覧(test/index/variants.py。17通り。品番と値の組み方・値の種類・件数・ページ数を変えたもの。合格の基準)
