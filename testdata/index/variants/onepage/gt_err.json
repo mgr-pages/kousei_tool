@@ -1,0 +1,37 @@
+{
+ "note": "test/index/variants.py の onepage(品番はすべて架空)",
+ "expect": [
+  {
+   "id": "X1",
+   "what": "掲載ページ(価格)の違い",
+   "rec": "field",
+   "key": "JKW-273WH"
+  },
+  {
+   "id": "X2",
+   "what": "掲載ページ(価格)の違い",
+   "rec": "field",
+   "key": "VKO-198OAK/WH"
+  },
+  {
+   "id": "X3",
+   "what": "品番の1字違い",
+   "rec": "key",
+   "want": "JKW-330A",
+   "got": "JKW-337A"
+  },
+  {
+   "id": "X4",
+   "what": "表にない品番(表から消した行)",
+   "rec": "extra",
+   "key": "XEN-167BR/NA"
+  },
+  {
+   "id": "X5",
+   "what": "成果物にない品番(表にだけ足した行)",
+   "rec": "missing",
+   "n": 1
+  }
+ ],
+ "ok": 290
+}

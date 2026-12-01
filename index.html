@@ -2914,7 +2914,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const box = union(rects);
       if (items.some(q => q.s === it.str && iou(q.box, box) > 0.6)) { wide = false; continue; }
       const idx = items.length;
-      items.push({ s: it.str, box, vert, size, font: fontOf(page, it.fontName) });
+      //   bl: 字が並ぶ線(基準線)の高さ(pt。横組みで回転していない文字列だけ)。PDFに書かれた確かな位置で、同じ行かを決めるのに使う
+      //   (インクに合わせた字の枠は、字の形で高さが変わり、大きな字と小さな字で行がずれて見える)
+      items.push({ s: it.str, box, vert, size, font: fontOf(page, it.fontName), bl: vert || rot ? null : vp.convertToViewportPoint(e, f)[1] });
       // 全角の空白・2つ以上続く空白のあとの字には印(見出しと中身の区切りとして、まとまりを分ける)
       let ws = '';
       chs.forEach((ch, i) => { if (!ch.trim()) { ws += ch; return; } chars.push({ c: ch, k: PC.fold(ch), box: rects[i], it: idx, brk: wide || /\u3000|\s{2,}/.test(ws), sp: spc || !!ws }); ws = ''; wide = false; spc = false; });
@@ -3091,6 +3093,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (c[2] - c[0] > 4 && c[3] - c[1] > 4) out.push(c);
       }
     }
+    page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(画像の多いページで、照合中のメモリが上限の目安を超えないように)
     return out;
   };
 
@@ -3762,6 +3765,67 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (b.found >= 0.8) mark(b.ops);
     }
     return blocks.map(({ s, e, ops, instr, found, text, kind, chartsrc }) => ({ s, e, ops, instr, found, text, kind, chartsrc }));
+  };
+})();
+
+// ---- layout.js ----
+// 紙面の文字の構造: ページの字(PC.pageText)を、語 → 行 → 区切り(段・欄)に組み立てる共通の部品
+//   照合の部品ごとに「同じ行か」「語の切れ目か」を決め打ちの目安で推し量らないよう、ここで1回だけ決め、どの照合も同じ語を使う
+//   決め方(確かな情報を先に使う):
+//   ・語: PDFの文字列の中の空白の字(と全角の空白)で切る。別の文字列とは、同じ行で、前の文字列の送り幅の終わりにすき間なく続く
+//     (字の大きさの 0.1 以下。書体・色を変えた所で文字列が分かれただけのもの)ときだけつなぐ。それ以外(目に見えるすき間)は切る。
+//     文字列どうしの間に置かれた空白だけの文字列は、目に見える空きがなければ切れ目にしない(幅のない空白)
+//   ・行: PDFに書かれた基準線(字が並ぶ線)の高さが、字の大きさの 0.2 以内のもの(上付き・下付きは字の大きさの 0.3 ほどずれるので別の行)
+//   ・区切り(欄): 同じ行で、語の間が字の大きさ以上空く所(表の列・段の間・タブ。語の間の空白は字の大きさの 0.25〜0.5 ほど)
+//   長さは字の大きさ(em)を単位にした組版の決まりで決め、1つのファイルの寸法には合わせない
+//   返り値: { toks: [{ t: 照合用の字(PC.fold 済み・空白なし), raw, cs: 字の番号, box(字の枠を合わせた範囲), bl, size, vert, line, field, x0, x1 }], lines: [[語の番号(左から)]] }
+'use strict';
+(function () {
+  const JOIN = 0.1, SAME = 0.2, FIELD = 1.0;
+  PC.textLayout = B => {
+    const toks = [], C = B.chars, I = B.items;
+    let cur = null;
+    const flush = () => {
+      if (!cur) return;
+      cur.raw = cur.cs.map(j => C[j].c).join(''); cur.t = cur.cs.map(j => C[j].k).join(''); cur.box = PC.union(cur.cs.map(j => C[j].box));
+      cur.x0 = cur.box[0]; cur.x1 = cur.box[2]; toks.push(cur); cur = null;
+    };
+    C.forEach((c, j) => {
+      const it = I[c.it] || {}, p = j ? C[j - 1] : null;
+      let brk = !cur;
+      if (!brk && p.it === c.it) brk = c.sp || c.brk;   // 文字列の中の空白の字
+      else if (!brk) {
+        //   文字列どうしの間: 目に見える空き(送り幅の終わりと次の始まりの間)があるかだけで決める。間に置かれた空白だけの文字列は、
+        //   幅がなければ切れ目にしない(実データで、品番の頭「AAA-」と数字の文字列の間に、幅のない空白が入っていた)
+        const ip = I[p.it] || {}, z = Math.max(1, Math.min(it.size || 1, ip.size || 1));
+        const same = it.bl != null && ip.bl != null && Math.abs(it.bl - ip.bl) <= SAME * z, gap = it.box && ip.box ? it.box[0] - ip.box[2] : Infinity;
+        brk = !(same && gap <= JOIN * z && gap >= -0.5 * z);
+      }
+      if (brk) { flush(); cur = { cs: [], bl: it.bl, size: it.size || 1, vert: !!it.vert }; }
+      cur.cs.push(j);
+    });
+    flush();
+    //   行: 基準線の高さでまとめる(縦組み・回転した文字列の語は、それぞれ1行)
+    const hz = toks.map((t, k) => k).filter(k => toks[k].bl != null).sort((a, b) => toks[a].bl - toks[b].bl), lines = [];
+    let ln = null;
+    for (const k of hz) {
+      const t = toks[k];
+      if (ln && Math.abs(t.bl - ln.bl) <= SAME * Math.min(t.size, ln.size)) ln.ks.push(k);
+      else { ln = { bl: t.bl, size: t.size, ks: [k] }; lines.push(ln); }
+    }
+    toks.forEach((t, k) => { if (t.bl == null) lines.push({ bl: null, size: t.size, ks: [k] }); });
+    //   区切り(欄): 行の中で、語の間が字の大きさ以上空く所
+    let fid = 0;
+    const out = lines.map((L, li) => {
+      const ks = L.ks.sort((a, b) => toks[a].x0 - toks[b].x0);
+      ks.forEach((k, i) => {
+        const t = toks[k], q = i ? toks[ks[i - 1]] : null;
+        if (!q || t.x0 - q.x1 >= FIELD * Math.max(t.size, q.size)) fid++;
+        t.line = li; t.field = fid; t.pos = i;
+      });
+      return ks;
+    });
+    return { toks, lines: out };
   };
 })();
 
@@ -4894,60 +4958,94 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 })();
 
 // ---- records.js ----
-// 商品マスタのような表(1行が1商品で、成果物には一部の列だけが載るもの)を、行(商品)ごとに成果物と照合する
-//   1) かぎの列: 値が行ごとに違い、成果物にそのまま載っている値が最も多い列(品番など)
-//   2) 商品ごとに、かぎの値を成果物で探す。見つからなければ、同じ形(英字・数字・記号の並び)で1字違いのものを探す
-//   3) 成果物に載る列: かぎの近く(同じ行・下の数行)に値が載っている商品が多い列(価格・入数など)。数値は「15600」と「15,600」、「150.0」と「150」を同じとみなす
-//   4) 載る列の値が近くにない商品は、ほかの商品で値があった位置にある値を、成果物の値として示す
+// 商品マスタ・索引・価格表のような表(1行が1商品で、成果物には一部の列が載るもの)を、行(商品)ごとに成果物と照合する
+//   成果物の字は、紙面の文字の構造(PC.textLayout: 語 → 行 → 欄)の上で扱い、照合の部品ごとに切れ目や持ち主を推し量らない
+//   1) かぎの列: 品番のような値が行ごとに違い、成果物に載っている値が最も多い列
+//   2) かぎを探す: 語の切れ目と、品番が続く所(英数字、または「-」「/」などのあとに英数字が続く所)をまたがない所だけ。見つからない品番は、
+//      ほかの品番に当てていない、同じ形で1字違いの品番を探す(どれを選ぶかは、その品番の値が成果物で合うかを手がかりにする)
+//   3) 1件の組: 値の置き場所の型(品番から見た値の位置。同じ行の右・次の行・前・右揃えなど)を、その表の多数の商品から学ぶ。
+//      型の所にある値を、その品番の値とする(近さでは決めない。となりの段・となりの行の品番の値と取り違えないように)
+//   4) 値の種類: 列ごとに、数(「12800」と「¥12,800」・「150.0」と「150」を同じとみなす)・数の並び(「12, 186」)・範囲(「12-15」)・字を見分けて比べる
+//   5) 数え切り: 表の行は、一致・違う・見当たらないのどれかに、成果物の品番は、表のどれかの行か「表にない」に、必ず入れる
+//   長さは字の大きさ(em)を単位にした組版の決まりで決め、1つのファイルの寸法には合わせない
 'use strict';
 (function () {
-  const norm = s => [...String(s).replace(/\s/g, '')].map(PC.fold).join('').replace(/(?<=\d)[,，](?=\d)/g, '');
-  const isNum = s => /^-?\d+(\.\d+)?$/.test(s);
-  // 値の書き方の候補(数値は「150.0」→「150」も)
-  const variants = s => { const b = norm(s); if (!b) return []; const out = [b]; if (isNum(b) && String(+b) !== b) out.push(String(+b)); return out; };
+  const norm = s => [...String(s).replace(/\s/g, '')].map(PC.fold).join('');
   const shape = s => s.replace(/[A-Za-z]+/g, 'A').replace(/\d+/g, '9');
   const CODE = /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9\-_.\/#]{3,}$/;   // 品番のような値
-  const isW = c => /[0-9A-Za-z]/.test(c || ''), kana = c => /[\u30A1-\u30FA\u30FC\uFF66-\uFF9F]/.test(c || '');
-  // ページの文字の並び(桁区切りの「,」を除く)。at: 並びの位置 → 字の番号
-  //   字の前に空白がある所・文字データのまとまりが変わり、行が違うか字の間が空く所には、区切り(空白。at は -1)を入れる
-  //   (索引のように品番のすぐ後ろにページ番号が並ぶと、区切りがないと「品番の後ろに英数字が続く」ことになり、品番が見つからなかった)
+  //   品番の形の行の範囲の外でも商品の行とみなす値(カタカナの名前で始まる品番など。漢字・かな・空白・※などを含む注記は含めない)
+  const LOOSE = v => v.length >= 4 && /\d/.test(v) && /^[A-Za-z0-9\-_.\/#ァ-ヺーｦ-ﾟ]+$/.test(v);
+  const isW = c => /[0-9A-Za-z]/.test(c || ''), isP = c => /[\-_.\/#]/.test(c || ''), isJ = c => /[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ]/.test(c || '');
+  const TOL_X = 0.5, TOL_Y = 0.3, WIN_X = 60, WIN_Y = 6;   // 値の置き場所の型: 許す幅(em)と、型を学ぶときに見る範囲(em)
+
+  // ---- ページの字の並び: 紙面の文字の構造の行を上から、行の中は左から並べ、語の間に区切り(空白)、行の間に改行を入れる ----
+  //   和文と欧文の間の語の切れ目には区切りを入れない(和欧間のアキ。カタカナの名前で始まる品番「ミント 123AB」を、表の値「ミント123AB」と
+  //   同じとみなす)。at: 並びの位置 → 字の番号(区切り・改行は -1)、tk: 並びの位置 → 語の番号
   const pageKey = B => {
-    let s = ''; const at = [];
-    B.chars.forEach((c, j) => {
-      const p = B.chars[j - 1];
-      if ((c.k === ',' || c.k === '，') && /\d/.test((p || {}).k || '') && /\d/.test((B.chars[j + 1] || {}).k || '')) return;
-      //   (字の大きさは、文字データのまとまりの大きさ。字の形の枠は「-」などで低いので使わない。空白の印(sp)は、字の間が空いていない所にも
-      //   付くことがある(まとまりの頭の空白)ので、字の間が実際に空いている所(字の大きさの 1/4 より広い。字の枠はインクに合わせてあり、
-      //   「-」のあとなどは少し空いて見えるため)だけを区切る。縦組みのまとまりは区切らない)
-      //   行が違うかは、小さいほうの字の大きさで見る(段の頭の大きな見出しの字「J」と、そのすぐ下の小さな品番「JKW-…」を同じ行とみなし、
-      //   区切りを入れずに「JJKW-…」とつないでいた)
-      const sz = it => (B.items[it] || {}).size || 0, z = Math.max(1, sz(c.it), p ? sz(p.it) : 0), zl = p ? Math.max(1, Math.min(sz(c.it) || z, sz(p.it) || z)) : z;
-      const vert = (B.items[c.it] || {}).vert || (p && (B.items[p.it] || {}).vert);
-      if (p && s && !vert) {
-        const line = Math.abs((p.box[1] + p.box[3]) - (c.box[1] + c.box[3])) / 2 > 0.5 * zl, gap = c.box[0] - p.box[2];
-        //   同じ行で、カタカナと英数字が字1つ分より狭い空きで続く所は区切らない(カタカナの名前で始まる品番「ミント 123AB」を、表の値
-        //   「ミント123AB」(空白なし)と同じとみなす。英数字どうしではないので、区切らなくても、ほかの値の前後の見分けは変わらない)
-        const joint = !line && gap < z && ((kana(p.k) && isW(c.k)) || (isW(p.k) && kana(c.k)));
-        if (!joint && ((line && (c.sp || p.it !== c.it)) || (c.sp && gap > 0.25 * z) || (p.it !== c.it && gap > 0.3 * z))) { s += ' '; at.push(-1); }
-      }
-      s += c.k; at.push(j);
-    });
-    return { s, at };
+    const L = PC.textLayout(B), C = B.chars;
+    let s = ''; const at = [], tk = [];
+    for (const ks of L.lines) {
+      if (s) { s += '\n'; at.push(-1); tk.push(-1); }
+      ks.forEach((k, i) => {
+        const t = L.toks[k];
+        if (i) {
+          const q = L.toks[ks[i - 1]], a = q.t[q.t.length - 1], b = t.t[0];
+          if (t.field !== q.field || !((isJ(a) && isW(b)) || (isW(a) && isJ(b)))) { s += ' '; at.push(-1); tk.push(-1); }
+        }
+        t.cs.forEach(j => { s += C[j].k; at.push(j); tk.push(k); });
+      });
+    }
+    return { s, at, tk, L };
   };
-  // 並びの中の値の位置(英数字の値は、前後に英数字が続かないもの。数値は小数の途中でないもの)
+  const boxAt = (P, i, n) => PC.union(P.at.slice(i, i + n).filter(j => j >= 0).map(j => P.B.chars[j].box));
+  //   並びの位置 i の行の基準線と字の大きさ(値の置き場所を、品番から見た位置で比べるのに使う)
+  //   (いくつかの語にまたがるとき(カタカナの名前と型番など)は、いちばん大きな字の語で測る。名前だけ小さな字で組むことがあり、
+  //   小さな字を単位にすると、ほかの商品と位置の数がずれる)
+  const geo = (P, i, n) => {
+    const ks = [...new Set(P.tk.slice(i, i + n).filter(k => k >= 0))], t = ks.map(k => P.L.toks[k]).sort((a, b) => b.size - a.size)[0] || {};
+    return { box: boxAt(P, i, n), bl: t.bl, size: t.size || 1 };
+  };
+  //   品番が続く所か: 英数字、または品番の記号(「-」「/」「.」など)のあとに英数字が続く
+  const cont = (s, i, dir) => isW(s[i]) || (isP(s[i]) && isW(s[i + dir]));
+  // 並びの中の値の位置: 語の中でも探すが、前後に品番が続く所(英数字・「-」「/」のあとの英数字)は除く(「QXA-72BR」を「QXA-72BR/NA」の頭で当てない)
   function findAll(P, v) {
     const out = [];
     if (!v) return out;
     const w0 = isW(v[0]), w1 = isW(v[v.length - 1]);
     for (let i = P.s.indexOf(v); i >= 0; i = P.s.indexOf(v, i + 1)) {
-      if ((w0 && isW(P.s[i - 1])) || (w1 && isW(P.s[i + v.length]))) continue;
-      if (/\d/.test(v[0]) && P.s[i - 1] === '.' && /\d/.test(P.s[i - 2] || '')) continue;
-      if (/\d/.test(v[v.length - 1]) && P.s[i + v.length] === '.' && /\d/.test(P.s[i + v.length + 1] || '')) continue;
+      if ((w0 && cont(P.s, i - 1, -1)) || (w1 && cont(P.s, i + v.length, 1))) continue;
       out.push(i);
     }
     return out;
   }
-  const boxAt = (P, i, n) => PC.union(P.at.slice(i, i + n).filter(j => j >= 0).map(j => P.B.chars[j].box));
+  // ---- 値の種類(列ごと)と、成果物の中の値 ----
+  //   数: 「¥」「円」・桁区切りの「,」(3けたごと)を除いた数。数の並び: 「,」「、」「・」「/」で分けた2つ以上の数。範囲: 「12-15」「12〜15」
+  //   (数の前が「.」「,」でも、その前が数字でなければ別の数とみなす。小数・桁区切りの途中は「数字 + . ,」のあと。点線のすぐ後のページ番号は読む)
+  const NUM = /(?<!\d)(?<!\d[.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d)/g;
+  const toNum = t => +t.replace(/,/g, '');
+  const kindOf = vals => {
+    const xs = vals.map(v => String(v ?? '').trim()).filter(Boolean); if (!xs.length) return 'text';
+    const share = re => xs.filter(v => re.test(v)).length / xs.length;
+    if (share(/^[¥￥$]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*円?$/) >= 0.8) return 'num';
+    if (share(/^\d+\s*[-‐–〜~]\s*\d+$/) >= 0.8) return 'range';
+    if (share(/^\d+(?:\s*[,、・/]\s*\d+)+$/) >= 0.8 || (share(/^\d+(?:\s*[,、・/]\s*\d+)*$/) >= 0.8 && xs.some(v => /\d\s*[,、・/]\s*\d/.test(v) && !/^\d{1,3}(,\d{3})+$/.test(v)))) return 'list';
+    return 'text';
+  };
+  const cellVal = (kind, v) => {
+    const t = String(v ?? '').trim(); if (!t) return null;
+    if (kind === 'num') { const m = t.replace(/[¥￥$円\s]/g, '').match(/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/); return m ? toNum(m[0]) : null; }
+    if (kind === 'range') { const m = t.match(/^(\d+)\s*[-‐–〜~]\s*(\d+)$/); return m ? `${+m[1]}-${+m[2]}` : null; }
+    if (kind === 'list') return t.split(/\s*[,、・/]\s*/).map(Number).join(',');
+    return norm(t);
+  };
+  //   成果物の値の候補(ページごと): 数・範囲・数の並びは、並びの中の数を読む。字は、表の値と同じ字の並びを探す(findAll)
+  function atomsOf(P, kind) {
+    const out = [];
+    if (kind === 'num') for (const m of P.s.matchAll(NUM)) out.push({ i: m.index, n: m[0].length, v: toNum(m[0]), t: m[0] });
+    if (kind === 'range') for (const m of P.s.matchAll(/(?<!\d)(?<!\d[.,])(\d+)\s?[-‐–〜~]\s?(\d+)(?!\d)/g)) out.push({ i: m.index, n: m[0].length, v: `${+m[1]}-${+m[2]}`, t: m[0] });
+    if (kind === 'list') for (const m of P.s.matchAll(/(?<!\d)(?<!\d[.,])\d+(?:\s?[,、・/]\s?\d+)*(?!\d)/g)) out.push({ i: m.index, n: m[0].length, v: m[0].split(/\s?[,、・/]\s?/).map(Number).join(','), t: m[0] });
+    return out;
+  }
   // 編集距離(かぎの1字違いを探す)
   function dist(a, b) {
     const m = a.length, n = b.length, d = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]);
@@ -4955,123 +5053,146 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
     return d[m][n];
   }
-  // かぎの近く: 同じ行(左右はどこまででも。表の行の端の列も)、または下に字の高さの4倍までで左右が重なる所
-  //   どの商品の値かは、いちばん近いかぎで決める(左右・上下に商品が並ぶページで、隣の商品の値と取り違えないように)
-  const near = (a, b) => {
-    const h = Math.max(1, a[3] - a[1]), ov = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
-    if (ov > 0.4 * Math.min(h, b[3] - b[1])) return true;
-    return b[1] >= a[1] - 1.5 * h && b[1] <= a[3] + 4 * h && b[0] < a[2] + 12 * h && b[2] > a[0] - 12 * h;
-  };
-  //   かぎ a と値 b の離れ(上下の離れを重く見る)。かぎが値より右にあるときも重く見る(横組みでは値はかぎの後ろに並ぶ。列の間が詰まった
-  //   索引などで、値のすぐ右に次の列の品番があっても、その品番の値にしないように)
-  const gapOf = (a, b) => { const dx = Math.max(0, b[0] - a[2], a[0] - b[2]); return Math.hypot(a[0] >= b[2] ? 3 * dx : dx, 3 * Math.max(0, b[1] - a[3], a[1] - b[3])); };
-  const rel = (a, b) => [(b[0] - a[0]) / Math.max(1, a[3] - a[1]), (b[1] - a[1]) / Math.max(1, a[3] - a[1])];   // かぎから見た位置(字の高さを単位に)
+  // ---- 値の置き場所の型 ----
+  //   品番 k から見た値 v の位置(em): 横は4通り(値の左・右の端を、品番の左・右の端から測る)、縦は基準線の差。多くの商品で同じになる
+  //   1通りを型とする(右揃えの値は「値の右端 − 品番の左端」、品番の後ろに続く値は「値の左端 − 品番の右端」が、商品によらずそろう)
+  const FEAT = [(k, v) => v.box[0] - k.box[0], (k, v) => v.box[2] - k.box[0], (k, v) => v.box[0] - k.box[2], (k, v) => v.box[2] - k.box[2]];
+  const offset = (k, v, f) => [FEAT[f](k, v) / k.size, (v.bl - k.bl) / k.size];
+  const fits = (T, k, v) => { if (k.bl == null || v.bl == null) return false; const [x, y] = offset(k, v, T.f); return Math.abs(x - T.x) <= TOL_X && Math.abs(y - T.y) <= TOL_Y; };
+  //   samples: [{ k(品番の位置), vs: [値の候補の位置] }] → 型 { f, x, y, n(型に合う商品の数) } または null
+  //   測り方ごとに、型の許す幅に入る商品の数がいちばん多い中心を求め、数のいちばん多い測り方を選ぶ。数が同じ(差が2%以内)なら、
+  //   位置のばらつきの小さい測り方を選ぶ(右揃えの値は、左端で測っても桁数ごとに2つの山になり、許す幅しだいで同じ数になるが、
+  //   右端で測ると1つにそろう)
+  function learn(samples) {
+    const cands = [];
+    for (let f = 0; f < FEAT.length; f++) {
+      const pts = [];
+      samples.forEach((s, si) => { for (const v of s.vs) if (s.k.bl != null && v.bl != null) { const [x, y] = offset(s.k, v, f); if (Math.abs(x) <= WIN_X && Math.abs(y) <= WIN_Y) pts.push([x, y, si]); } });
+      if (!pts.length) continue;
+      const support = (x0, y0) => { const who = new Set(), xs = [], ys = []; for (const [x, y, si] of pts) if (Math.abs(x - x0) <= TOL_X && Math.abs(y - y0) <= TOL_Y) { who.add(si); xs.push(x); ys.push(y); } return { n: who.size, xs, ys }; };
+      let best = null;
+      const step = Math.max(1, Math.floor(pts.length / 400));   // 点が多いときは、中心の候補を間引いて調べる
+      for (let a = 0; a < pts.length; a += step) { const sp = support(pts[a][0], pts[a][1]); if (!best || sp.n > best.n) best = { x: pts[a][0], y: pts[a][1], ...sp }; }
+      //   中心を、型に合う点の中央値に寄せる(寄せて合う商品が減るなら、寄せない)
+      const med = a => a.slice().sort((p, q) => p - q)[a.length >> 1], mx = med(best.xs), my = med(best.ys), sp = support(mx, my);
+      const c = sp.n >= best.n ? { x: mx, y: my, ...sp } : best;
+      const mad = med(c.xs.map(x => Math.abs(x - c.x))) + med(c.ys.map(y => Math.abs(y - c.y)));
+      cands.push({ f, x: c.x, y: c.y, n: c.n, mad });
+    }
+    if (!cands.length) return null;
+    const top = Math.max(...cands.map(c => c.n));
+    return cands.filter(c => c.n >= 0.98 * top).sort((a, b) => a.mad - b.mad || b.n - a.n)[0];
+  }
 
   // sheet: { name, cols, rows: [{ rn, cells }] }、pages: [{ q, B }] → null(この照合に向かない表) または 結果
   PC.matchRecords = (sheet, pages) => {
     const PG = pages.map(({ q, B }) => ({ q, B, ...pageKey(B) })), rows = sheet.rows, nc = sheet.cols.length;
     // 1) かぎの列: 品番のような値(英数字と記号だけで、数字を含む4字以上)が行ごとに違い、成果物にそのまま載っている値が最も多い列
-    //   (品番の形は1つとは限らない。成果物に載らない形の商品が多くても、載っている形の商品で決まるように、形は分けずに数える)
     let best = null;
     for (let c = 0; c < nc; c++) {
       const vals = rows.map(r => norm(r.cells[c] || '')), idx = vals.map((v, i) => i).filter(i => CODE.test(vals[i]));
       if (idx.length < 2 || new Set(idx.map(i => vals[i])).size < 0.9 * idx.length) continue;
-      // 商品の行: 品番のような値の最初の行から最後の行まで(途中の形の違う値の行も、商品の行として調べる。ただし、かぎの列にだけ字があり、
-      //   品番の形でない行は、索引のアルファベット(「A」「B」…)などの区切りの行なので除く。確かめる値がなく、一致の数に入っていた)。
-      //   その範囲の前後でも、英数字・品番の記号・カタカナだけでできた、数字を含む4字以上の値(カタカナで始まる品番など)で、ほかの列にも
-      //   字がある行は商品の行とする(表の最後の行の品番がカタカナで始まり、範囲の外になって照合していなかった。漢字・かな・空白・※などを
-      //   含む値(表の下の注記など)は含めない)
-      const others = i => rows[i].cells.some((v, cc) => cc !== c && String(v ?? '').trim()), loose = v => v.length >= 4 && /\d/.test(v) && /^[A-Za-z0-9\-_.\/#\u30A1-\u30FA\u30FC\uFF66-\uFF9F]+$/.test(v);
-      const recs = []; for (let i = 0; i < rows.length; i++) if (vals[i] && (i >= idx[0] && i <= idx[idx.length - 1] ? CODE.test(vals[i]) || others(i) : loose(vals[i]) && others(i))) recs.push(i);
+      //   商品の行: 品番のような値の最初の行から最後の行まで。かぎの列にだけ字があり品番の形でない行(索引のアルファベットなどの区切りの行)は除く。
+      //   範囲の前後でも、LOOSE の値で、ほかの列にも字がある行は商品の行とする(表の最後の行の品番がカタカナで始まるときなど)
+      const others = i => rows[i].cells.some((v, cc) => cc !== c && String(v ?? '').trim());
+      const recs = []; for (let i = 0; i < rows.length; i++) if (vals[i] && (i >= idx[0] && i <= idx[idx.length - 1] ? CODE.test(vals[i]) || others(i) : LOOSE(vals[i]) && others(i))) recs.push(i);
       const hit = idx.filter(i => PG.some(p => findAll(p, vals[i]).length)).length;
       if (hit >= 2 && (!best || hit > best.hit)) best = { c, recs, hit, vals };
     }
     if (!best) return null;
     const kc = best.c;
-    // 見出しの行: 商品の行のすぐ上で、かぎの列とほかの列にも字がある行(ほかの列が空の行は、索引のアルファベットなどの区切りの行なので
-    //   飛ばす)。そうした行がなければ、商品の行のすぐ上で、かぎの列に字がある行
+    //   見出しの行: 商品の行のすぐ上で、かぎの列とほかの列にも字がある行(区切りの行は飛ばす)。なければ、かぎの列に字がある行
     let hr = null;
     for (let i = best.recs[0] - 1; i >= 0 && !hr; i--) if ((rows[i].cells[kc] || '').trim() && rows[i].cells.some((v, c) => c !== kc && String(v ?? '').trim())) hr = rows[i];
     if (!hr) for (let i = best.recs[0] - 1; i >= 0; i--) if ((rows[i].cells[kc] || '').trim()) { hr = rows[i]; break; }
     const label = c => (hr && String(hr.cells[c] || '').replace(/\s+/g, '').replace(/[（(]必須[)）]|[（(]※[^)）]*[)）]|\*.*$/g, '')) || sheet.cols[c] + '列';
     // 2) かぎを探す
     const R = best.recs.map(i => ({ i, row: rows[i], key: best.vals[i], anchors: [] }));
-    for (const r of R) for (const p of PG) for (const i of findAll(p, r.key)) r.anchors.push({ p, i, n: r.key.length, box: boxAt(p, i, r.key.length) });
-    // 見つからない品番は、同じ形(英字・数字・記号の並び)で1字違いのものを探す(形ごとに、成果物の中の同じ形の字の並びを集めておく)
-    const keys = new Set(R.map(r => r.key)), esc = ch => ch.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&'), byShape = new Map();
-    const candsOf = sk => {
-      if (byShape.has(sk)) return byShape.get(sk);
-      const re = new RegExp([...sk].map(ch => (ch === 'A' ? '[A-Za-z]+' : ch === '9' ? '\\d+' : esc(ch))).join(''), 'g'), out = [];
-      for (const p of PG) for (const m of p.s.matchAll(re)) if (!isW(p.s[m.index - 1]) && !isW(p.s[m.index + m[0].length]) && !keys.has(m[0])) out.push({ p, i: m.index, n: m[0].length, t: m[0], box: boxAt(p, m.index, m[0].length) });
-      byShape.set(sk, out); return out;
-    };
-    const pagesOf = new Map(); for (const r of R) for (const a of r.anchors) pagesOf.set(a.p.q, (pagesOf.get(a.p.q) || 0) + 1);
-    const claimed = new Set();
-    for (const r of R) {
-      if (r.anchors.length) continue;
-      const lim = r.key.length >= 10 ? 2 : 1;
-      if (!CODE.test(r.key)) continue;
-      const cs = candsOf(shape(r.key)).filter(c => !claimed.has(c) && dist(c.t, r.key) <= lim).sort((a, b) => dist(a.t, r.key) - dist(b.t, r.key) || (pagesOf.get(b.p.q) || 0) - (pagesOf.get(a.p.q) || 0));
-      if (cs.length) { r.fuzzy = cs[0]; claimed.add(cs[0]); r.anchors.push(cs[0]); }
-    }
-    // 3) 成果物に載る列: かぎがそのまま見つかった商品のうち、6割以上で近くに値がある列
-    // ページごとのかぎの位置。値の枠 b が、かぎ a の商品のものか(近くにあり、ほかの商品のかぎのほうが近くない)
-    const anchorsOn = new Map(); for (const r of R) for (const a of r.anchors) { if (!anchorsOn.has(a.p.q)) anchorsOn.set(a.p.q, []); anchorsOn.get(a.p.q).push(a); }
-    //   ほかのかぎのほうが近いか: 値と同じ行(縦の中心の差が字の高さの 0.35 倍未満)にあるかぎを先にし、どちらも同じ行(どちらも違う行)なら離れで比べる
-    //   (行の間が詰まった索引では、上下の行の字の枠が少し重なり、となりの行の長い品番のほうが近く見えるため)
-    const cy = b => (b[1] + b[3]) / 2, sameLine = (k, b) => Math.abs(cy(k) - cy(b)) < 0.35 * Math.max(1, Math.min(k[3] - k[1], b[3] - b[1]));
-    const closer = (o, a, b) => (sameLine(o, b) !== sameLine(a, b) ? sameLine(o, b) : gapOf(o, b) < gapOf(a, b));
-    const mine = (a, b) => near(a.box, b) && !anchorsOn.get(a.p.q).some(o => o !== a && o.box !== a.box && closer(o.box, a.box, b));
-    const nearHits = (r, v) => { const out = []; for (const a of r.anchors) for (const i of findAll(a.p, v)) { const b = boxAt(a.p, i, v.length); if (mine(a, b)) out.push({ a, i, n: v.length, box: b }); } return out; };
-    const exact = R.filter(r => r.anchors.length && !r.fuzzy), fields = [];
+    const used = new Map(PG.map(p => [p.q, new Uint8Array(p.s.length)]));   // かぎ(と1字違い)として当てた並びの位置
+    for (const r of R) for (const p of PG) for (const i of findAll(p, r.key)) { r.anchors.push({ p, i, n: r.key.length, ...geo(p, i, r.key.length) }); used.get(p.q).fill(1, i, i + r.key.length); }
+    const exact = R.filter(r => r.anchors.length);
+    // 3)・4) 成果物に載る列: 値の置き場所の型を学べた列(品番がそのまま見つかった商品の6割以上で、型の所に表の値がある列)
+    const fields = [];
     for (let c = 0; c < nc; c++) {
       if (c === kc || !exact.length) continue;
-      const ok = exact.filter(r => variants(r.row.cells[c] || '').some(v => nearHits(r, v).length));
-      if (ok.length < Math.max(2, 0.6 * exact.filter(r => norm(r.row.cells[c] || '')).length)) continue;
-      // 値のある位置(かぎから見た位置の中央値)。値が見つからない商品で、成果物の値を拾うのに使う
-      const rs = ok.map(r => { const v = variants(r.row.cells[c]).find(v => nearHits(r, v).length), h = nearHits(r, v)[0]; return rel(h.a.box, h.box); });
-      const med = k => rs.map(x => x[k]).sort((a, b) => a - b)[rs.length >> 1];
-      fields.push({ c, label: label(c), num: ok.every(r => isNum(norm(r.row.cells[c]))), pos: [med(0), med(1)] });
+      const kind = kindOf(R.map(r => r.row.cells[c])), want = r => cellVal(kind, r.row.cells[c]);
+      const has = exact.filter(r => want(r) != null);
+      if (has.length < 2) continue;
+      //   型を学ぶ: 品番が1か所だけで見つかった商品の、その品番のページにある、表の値と同じ値の位置
+      const atoms = new Map(PG.map(p => [p.q, kind === 'text' ? null : atomsOf(p, kind)]));
+      const occ = (p, v) => (kind === 'text' ? findAll(p, v).map(i => ({ i, n: v.length })) : atoms.get(p.q).filter(a => a.v === v));
+      const samples = has.filter(r => r.anchors.length === 1).map(r => { const a = r.anchors[0]; return { k: a, vs: occ(a.p, want(r)).map(o => geo(a.p, o.i, o.n)) }; });
+      const T = learn(samples);
+      if (!T || T.n < Math.max(2, 0.6 * has.length)) continue;
+      fields.push({ c, label: label(c), kind, T, num: kind === 'num', atoms, occ });
+    }
+    //   型の所に頭がある語(並びの位置)。ページごとに、語の頭の並びの位置を覚えておく
+    const heads = new Map(PG.map(p => { const h = []; for (let i = 0; i < p.s.length; i++) if (p.at[i] >= 0 && (!i || p.tk[i - 1] !== p.tk[i])) h.push(i); return [p.q, h]; }));
+    const tokAt = (p, T, a) => heads.get(p.q).filter(i => { const t = p.L.toks[p.tk[i]]; return fits(T, a, { box: t.box, bl: t.bl, size: t.size }); });
+    //   型の所にある値(並びの位置)。数などは並びの中の数、字は表の値と同じ長さの字
+    const valueAt = (f, a, wantV) => {
+      const p = a.p;
+      if (f.kind !== 'text') return (f.atoms.get(p.q) || []).filter(x => fits(f.T, a, geo(p, x.i, x.n)));
+      const hits = f.occ(p, wantV).filter(o => fits(f.T, a, geo(p, o.i, o.n)));
+      if (hits.length) return hits.map(o => ({ ...o, v: wantV, t: p.s.substr(o.i, o.n) }));
+      //   表の値が型の所にないとき: 型の所にある語の頭から、表の値の長さまでの字を、成果物の値とする
+      return tokAt(p, f.T, a).map(i => { const n = Math.min(Math.max(1, wantV.length), p.s.length - i); return { i, n, v: p.s.substr(i, n), t: p.s.substr(i, n) }; });
+    };
+    //   品番の位置 a で、表の行 r の値が型の所で合う列の数(1字違いの候補を選ぶ手がかり)
+    const agree = (r, a) => fields.filter(f => { const w = cellVal(f.kind, r.row.cells[f.c]); return w != null && valueAt(f, a, w).some(x => x.v === w); }).length;
+    //   見つからない品番: ほかの品番に当てていない、同じ形で1字違い(10字以上は2字違いまで)の、品番が続く所まるごとの字の並び
+    const keys = new Set(R.map(r => r.key));
+    const runs = new Map(PG.map(p => {
+      const out = [];
+      for (const m of p.s.matchAll(/[A-Za-z0-9ァ-ヺーｦ-ﾟ][A-Za-z0-9\-_.\/#ァ-ヺーｦ-ﾟ]*[A-Za-z0-9]/g)) {
+        if (cont(p.s, m.index - 1, -1) || cont(p.s, m.index + m[0].length, 1) || used.get(p.q).subarray(m.index, m.index + m[0].length).some(Boolean)) continue;
+        out.push({ p, i: m.index, n: m[0].length, t: m[0] });
+      }
+      return [p.q, out];
+    }));
+    const claimed = new Set();
+    for (const r of R) {
+      if (r.anchors.length || !LOOSE(r.key)) continue;
+      const lim = r.key.length >= 10 ? 2 : 1, sk = shape(r.key);
+      const cs = [...runs.values()].flat().filter(x => !claimed.has(x) && !keys.has(x.t) && shape(x.t) === sk && dist(x.t, r.key) <= lim).map(x => ({ ...x, ...geo(x.p, x.i, x.n) }));
+      if (!cs.length) continue;
+      //   1字違いの品番を同じ商品とみなすのは、載る列があるなら、そのどれかの値が型の所で合うときだけ(値がどれも違えば、品番の似た
+      //   別の商品とみなす: 表にない品番と、成果物に見当たらない行として、それぞれ出す)。値が合う候補を先にする
+      cs.forEach(x => { x.d = dist(x.t, r.key); x.ag = agree(r, x); });
+      const ok = cs.filter(x => !fields.length || x.ag > 0).sort((a, b) => a.d - b.d || b.ag - a.ag);
+      if (!ok.length) continue;
+      const x = ok[0]; claimed.add(runs.get(x.p.q).find(y => y.i === x.i));
+      r.fuzzy = x; r.anchors.push(x); used.get(x.p.q).fill(1, x.i, x.i + x.n);
     }
     // 商品の行で多く埋まっている列のうち、成果物に載らない列の数(商品マスタの一部の列だけを載せた表かどうかの目安)
     const filled = []; for (let c = 0; c < nc; c++) if (c !== kc && exact.filter(r => norm(r.row.cells[c] || '')).length >= 0.5 * exact.length) filled.push(c);
     const hidden = filled.filter(c => !fields.some(f => f.c === c)).length;
-    // 4) 商品ごとの結果
+    // 5) 商品ごとの結果: 型の所の値が表の値と合うか(品番が2か所以上で見つかったときは、どれかで合えばよい)
     for (const r of R) {
       r.diffs = [];
       if (!r.anchors.length) continue;
       for (const f of fields) {
-        const want = norm(r.row.cells[f.c] || '');
-        if (!want || variants(want).some(v => nearHits(r, v).length)) continue;
-        // ほかの商品で値があった位置に近い値(数値の列は数値)を、成果物の値とする
-        let got = null, bd = Infinity;
-        for (const a of r.anchors) for (const m of a.p.s.matchAll(f.num ? /\d+(?:\.\d+)?/g : /[^\s\u0000]{1,20}/g)) {
-          const b = boxAt(a.p, m.index, m[0].length); if (!mine(a, b)) continue;
-          const [x, y] = rel(a.box, b), dd = Math.hypot(x - f.pos[0], 2 * (y - f.pos[1]));
-          if (dd < bd && dd < 6) { bd = dd; got = { t: m[0], box: b, p: a.p }; }
+        const w = cellVal(f.kind, r.row.cells[f.c]);
+        if (w == null) continue;
+        let got = null, okv = false;
+        for (const a of r.anchors) {
+          const xs = valueAt(f, a, w);
+          if (xs.some(x => x.v === w)) { okv = true; break; }
+          //   (数・範囲・数の並びの列は、比べた値の形(桁区切りなし)で示す。字の列は、成果物の字のまま)
+          if (!got && xs.length) { const x = xs[0]; got = { t: f.kind === 'text' ? x.t : String(x.v), box: boxAt(a.p, x.i, x.n), p: a.p }; }
         }
-        r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got });
+        if (!okv) r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got });
       }
     }
-    //   成果物にだけある品番: 品番と同じ形(英字と数字の両方を含む形)の字の並びで、原稿の表のどの品番でもないもの。品番の見つかったページの、
-    //   見つかった品番の並ぶ範囲(まわりに字の大きさの3倍)の中だけを見る(見出し・ページ番号・仕上がりの外の情報などは拾わない)。
-    //   1字違いとして表の品番に当てたものは除く。索引・価格表のように、表がその範囲の全部を表すときに使う(analyze.js の recordPages)
-    const area = new Map();
-    for (const r of R) for (const a of r.anchors) { const h = a.box[3] - a.box[1], u = area.get(a.p.q); const b = [a.box[0] - 3 * h, a.box[1] - 3 * h, a.box[2] + 3 * h, a.box[3] + 3 * h]; area.set(a.p.q, u ? PC.union([u, b]) : b); }
-    //   (英数字と品番の記号が続く所をまるごと見る(区切り・カタカナなどで切る)。表の品番・1字違いとして当てた所に重なるものは除く。
-    //   品番の一部「QXA-72BR」(QXA-72BR/NA の頭)などを拾わないように)
-    const shapes = new Set(R.filter(r => CODE.test(r.key) && /[A-Za-z]/.test(r.key)).map(r => shape(r.key))), spans = new Map(), extras = [];
-    for (const r of R) for (const a of r.anchors) { if (!spans.has(a.p.q)) spans.set(a.p.q, []); spans.get(a.p.q).push([a.i, a.i + a.n]); }
-    for (const p of PG) {
-      const u = area.get(p.q), sp = spans.get(p.q) || [];
-      if (!u) continue;
-      for (const m of p.s.matchAll(/[A-Za-z0-9\-_.\/#]+/g)) {
-        const t = m[0], i = m.index;
-        if (!CODE.test(t) || !/[A-Za-z]/.test(t) || keys.has(t) || !shapes.has(shape(t)) || sp.some(([s0, e0]) => s0 < i + t.length && e0 > i)) continue;
-        const box = boxAt(p, i, t.length);
-        if (box[0] < u[0] || box[2] > u[2] || box[1] < u[1] || box[3] > u[3]) continue;
-        extras.push({ p, i, n: t.length, t, box });
-      }
+    //   成果物にだけある品番: 表の品番と同じ形(英字と数字の両方を含む形)の、品番が続く所まるごとの字の並びで、どの行にも当てていないもののうち、
+    //   1件の組になっているもの(最初の載る列の値が、型の所にあるもの。見出し・本文の中の品番・ページ番号などは拾わない)
+    const shapes = new Set(R.filter(r => /[A-Za-z]/.test(r.key) && /\d/.test(r.key)).map(r => shape(r.key))), extras = [];
+    const f0 = fields.find(f => f.kind !== 'text') || fields[0];
+    if (f0) for (const xs of runs.values()) for (const x of xs) {
+      if (claimed.has(x) || keys.has(x.t) || !shapes.has(shape(x.t)) || used.get(x.p.q).subarray(x.i, x.i + x.n).some(Boolean)) continue;
+      const g = { p: x.p, ...geo(x.p, x.i, x.n) };
+      if (f0.kind !== 'text' ? !(f0.atoms.get(x.p.q) || []).some(a => fits(f0.T, g, geo(x.p, a.i, a.n))) : !tokAt(x.p, f0.T, g).length) continue;
+      extras.push({ p: x.p, i: x.i, n: x.n, t: x.t, box: g.box });
     }
     return { sheet, key: { c: kc, label: label(kc) }, fields, records: R, exact: exact.length, filled: filled.length, hidden, extras };
   };
@@ -6942,23 +7063,45 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // ---- 商品マスタのような表(1行が1商品で、成果物には一部の列だけが載るもの)の、商品ごとの照合 ----
   //   行の文字の多くが成果物に載る表(価格表など)は、ほかのデータファイルと同じく文字の並びで照合する。ここでは、それで対応が見つからなかったシートだけを扱う
   const charSegs = (a, b) => { const A = [...a], B = [...b], segs = []; for (const [t, i1, i2, j1, j2] of PC.opcodes(A, B)) { if (t === 'equal') segs.push(['=', A.slice(i1, i2).join('')]); else { if (i2 > i1) segs.push(['-', A.slice(i1, i2).join('')]); if (j2 > j1) segs.push(['+', B.slice(j1, j2).join('')]); } } return segs; };
-  async function recordPages(P, src, JP, newDoc, NQ) {
+  async function recordPages(P, src, JP, newDoc, NQ, warn) {
     const sheets = new Map();
     const merged = new Set(P.filter(d => d.kind === 'merge').map(d => src.page(d.src).virt.sheet));   // 差し込み印刷として照合したシートは扱わない
     P.forEach(d => { if (d.src == null) return; const it = src.page(d.src); if (!it.virt || !it.virt.sheet || merged.has(it.virt.sheet)) return; const sh = it.virt.sheet; if (!sheets.has(sh)) sheets.set(sh, { all: [], used: false, src: d.src }); const x = sheets.get(sh); x.all.push(d); if (d.kind !== 'none') x.used = true; });
     for (const [sh, x] of sheets) {
       const res = PC.matchRecords(sh, JP);
       if (!res) continue;
-      // 文章として照合できたシートは、次のどちらかのときだけ、商品ごとの照合に切り替える
-      //   ・成果物に載らない列が多い表(商品マスタの一部の列だけを載せたもの。載らない列の字が、商品ごとに「成果物にない」と出てしまうため)
-      //   ・品番と短い値(ページ番号・価格など、12字まで)だけの大きな表(50件以上)で、品番のほとんど(9割以上)が成果物の2ページ以上で
-      //     見つかるもの(索引・価格表など。文章として照合すると、表を区切ったまとまりと成果物のページの切れ目がずれ、切れ目の行が
-      //     「見当たらない」「原稿にない」と二重に出た。商品ごとなら、どのページに載っていても、品番の近くの値で確かめられる)
-      //   それ以外(全部の列を載せた、説明の文などの長い値のある表)は、字ごとに比べられる文章の照合のまま
+      // どちらの照合にするかは、文章の照合が前提にしていることが成り立つかで決める(件数・ページ数の決め打ちはしない):
+      //   文章の照合は、表を画面用のページ(1ページに入る行ずつ。docsrc.js の tablePages)に分け、そのページごとに成果物の範囲と
+      //   字の並びで対応づける(表の注記・セルのコメント・全角半角の違い・表にない行や添え書きも、その中で確かめられる)。
+      //   次の場合はこの前提が崩れるので、商品ごとに照合する:
+      //   ・画面用のページの切れ目が、成果物の同じページ・同じ段で隣り合う2行の間に来る(索引など。成果物の1つの段の中で、どこまでが
+      //     画面用のどのページかを字の並びで決めることになり、切れ目の行が「見当たらない」「原稿にない」と二重に出た。画面用の1ページの
+      //     行が成果物の2ページに分かれるのは、1つの範囲を2か所に対応づけるだけなので崩れない)
+      //   ・表と成果物で、行の順が違う(続く2行の組の1割以上で、成果物での上下が表の順と逆)
+      //   ただし、商品ごとの照合で比べるのは、品番と短い値(12字まで)の列だけなので、説明の文などの長い値が載る表は、文章の照合のまま。
+      //   成果物に載らない列が多い表(商品マスタの一部の列だけを載せたもの)は、これまでどおり商品ごとに照合する。
+      //   品番の列があるのに値の置き場所が分からなかったときは、そのことを知らせる
       const short = res.fields.length && res.records.every(r => res.fields.every(f => String(r.row.cells[f.c] ?? '').trim().length <= 12));
-      const spread = new Set(res.records.flatMap(r => r.anchors.map(a => a.p.q))).size;
-      const indexLike = short && res.exact >= 50 && res.exact >= 0.9 * res.records.length && spread >= 2;
-      if (x.used && !(res.hidden >= 2 && res.fields.length <= 0.6 * res.filled && res.exact >= 3) && !indexLike) continue;
+      const master = res.hidden >= 2 && res.fields.length <= 0.6 * res.filled && res.exact >= 3;
+      const A = res.records.filter(r => r.anchors.length && !r.fuzzy).map(r => ({ r, a: r.anchors[0] }));
+      const byQ = new Map(); for (const x of A) { if (!byQ.has(x.a.p.q)) byQ.set(x.a.p.q, []); byQ.get(x.a.p.q).push(x); }
+      //   段: 同じページの品番の左端を並べ、字の大きさ以上離れた所で分ける
+      const colOf = new Map();
+      for (const xs of byQ.values()) {
+        const sorted = xs.slice().sort((u, v) => u.a.box[0] - v.a.box[0]), cols = [];
+        for (const x of sorted) { const c = cols[cols.length - 1]; if (c && x.a.box[0] - c.x <= (x.a.size || 1)) c.x = x.a.box[0]; else cols.push({ x: x.a.box[0] }); colOf.set(x, cols.length - 1); }
+      }
+      let pairs = 0, back = 0;
+      for (let i = 1; i < A.length; i++) { const u = A[i - 1], v = A[i]; if (u.a.p.q !== v.a.p.q || colOf.get(u) !== colOf.get(v)) continue; pairs++; if (v.a.box[1] < u.a.box[1]) back++; }
+      //   行(行番号) → 画面用のページ
+      const vpOf = new Map();
+      for (const d of x.all) { const v = src.page(d.src).virt; for (const bl of (v && v.blocks) || []) { const m = /^(\d+)行目$/.exec(bl[4] || ''); if (m) vpOf.set(+m[1], d.src); } }
+      let seams = 0;
+      for (let i = 1; i < A.length; i++) { const u = A[i - 1], v = A[i]; if (u.a.p.q === v.a.p.q && colOf.get(u) === colOf.get(v) && vpOf.get(u.r.row.rn) !== vpOf.get(v.r.row.rn)) seams++; }
+      const flowBroken = seams > 0 || (pairs > 0 && back >= 0.1 * pairs);
+      if (!res.fields.length && res.exact >= 0.5 * res.records.length) warn.push(`表「${sh.name}」は品番の列がありますが、成果物で値（${sh.cols.length > 1 ? 'ほかの列' : '列'}）の置き場所が分からず、商品ごとには照合していません（文章として照合しました）`);
+      if (x.used && !master && !(short && flowBroken)) continue;
+      if (!res.fields.length && x.used) continue;
       // 照合に使った列(かぎと成果物に載る列)だけの表を、原稿の表示にする
       const cols = [res.key.c, ...res.fields.map(f => f.c)];
       const list = [{ cells: [res.key.label, ...res.fields.map(f => f.label)], rn: '' }, ...res.records.map(r => ({ cells: cols.map(c => String(r.row.cells[c] ?? '')), rn: r.row.rn }))];
@@ -6979,8 +7122,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         entries.get(key).recs.push({ r, box });
       }
-      //   索引のような表(品番と短い値だけの大きな表)は、表がその範囲の全部を表すので、成果物にだけある品番も出す(その成果物のページの最初の結果のページに)
-      if (indexLike) for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
+      //   成果物にだけある品番(1件の組になっているもの)も出す(その成果物のページの最初の結果のページに)
+      for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
+      //   数え切り: 表の行・成果物の品番が、どれに入ったかを知らせる(項目の数だけでは、どれだけ確かめたかが分からないため)
+      const nMiss = res.records.filter(r => !r.anchors.length).length, nBad = res.records.filter(r => r.anchors.length && (r.fuzzy || r.diffs.length)).length;
+      warn.push(`表「${sh.name}」は商品ごとに照合しました：表の ${res.records.length}行のうち、一致 ${res.records.length - nMiss - nBad}・違う ${nBad}・成果物に見当たらない ${nMiss}。成果物にだけある品番 ${(res.extras || []).length}`);
       const at = P.indexOf(x.all[0]);
       for (const d of x.all) P.splice(P.indexOf(d), 1);
       P.splice(at, 0, ...entries.values());
@@ -7577,6 +7723,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   違いを分ける(下の FILL の説明): 色が変わった所(m から除く)・長い細い線(m から除いて ln へ)・それ以外(m に残る)。
     //   分ける前の違い(m0)のまとまりも作る(移動の見分けは、これまでどおりのまとまりで行う。ページの 1/4 を超えるまとまりだけ、分けたものに置き換える)
     const m0 = m.slice(), fills = fillUnits(m, flat, nd, O, w, h, x0, y0, x1, y1, cnt);
+    //   色が変わった面(fillUnits が m から除いた画素)は、m0 の印を 2 にする(種類を決めるとき、面と物を分けて塊にするため。
+    //   m0 のほかの使い道は、0 か 0 でないかだけを見る)
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = y * w + x; if (m0[i] && !m[i]) m0[i] = 2; }
     const lh = new Uint8Array(w * h), lv = new Uint8Array(w * h);   // 横の線・縦の線
     {
       const hl = PC.morph(m, w, h, 'open', FILL.line, 1), vl = PC.morph(m, w, h, 'open', 1, FILL.line), th = PC.morph(PC.morph(m, w, h, 'open', 7, 7), w, h, 'dilate', 3, 3);
@@ -7638,6 +7787,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     //   まとめる前のまとまり(parts。移動の見分けに使う)と、まとめたもの
     const res = mergeParts(withFills(parts), cap); res.parts = parts;
+    res.m = m0;   // 違う所の種類を決めるのに使う(lookSortAt。色・線に分ける前の違う画素。1 = 物、2 = 色が変わった面。このページの見た目の違いを出し終えたら手放す)
     return res;
   }
   //   分ける前のまとまりに、中の色の変化を項目の情報として付ける(移動の見分けでは、分ける前のまとまりを色の面として扱わないように、あとで付ける)
@@ -7769,6 +7919,232 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return [...T.map(x => ({ box: x.box, text: x.js.sort((a, b) => a - b).map(j => C[j].c).join(''), members: x.members })), ...N.map(x => ({ box: x.box, text: null, fill: x.fill || null, fills: x.fills || [], other: x.other !== false, members: x.members }))];
   }
+  // ---- 旧版から見た目が変わった所の種類(追加・削除・画像の差し替え・囲み・図形の作り替え・色の変化) ----
+  //   紙面の要素は、見た目(描いた画像)の上で組み立てる(PDFの描画の命令は、透明を平らにした書き出しで細かい断片に分かれ、版ごとに
+  //   切れ方が変わるため使わない)。項目の範囲(b。成果物の画素)の中で:
+  //   1) 違う画素の塊: 違う画素を、2画素以内でつながるものどうしまとめる(ほぼ1つの物の変化)。LOOK_MIN 画素に満たない塊は見ない
+  //   2) 塊のまわりの地: 塊の枠の外側 6画素の帯で、旧版・成果物のそれぞれに地を求める。帯でいちばん多い色(各色16段階)の画素から始め、
+  //      なめらかな面(色ごとに位置の1次式。平らな地もグラデーションの地も表せる)を当てはめては、その面に合う帯の画素へ広げる(3回。
+  //      合うとする幅は、面からの離れの中央値の 4.5倍。16 より狭くしない)。地にならなかった帯の画素は、隣にある物(伸びた棒の残り・枠など)。
+  //      地が帯の半分以上を占め、離れの中央値が 6 以下(平らな地・グラデーションの描き方の揺れは 0〜2)で、帯の半分以上の画素が旧版・成果物の
+  //      両方で地のとき(地は両方の版で同じまわりの部分)だけ決める(写真の上など、ざらつきのある地や、物の境目に沿って帯の片側と反対側が
+  //      半々の所では、地のままかを確かに言えないので決めない)
+  //   3) 塊の中の違う画素を、旧版・成果物のそれぞれで「地のままか」で分ける:
+  //      旧版は地・成果物は地でない → 足された(A) / その逆 → なくなった(D) / どちらも地 → 地の色が変わった(S)
+  //      / どちらも地でない → 描いてある物が変わった(R)
+  //   4) 塊の種類(どれにも当たらない塊は、種類を決めない。違う種類の名前を付けない):
+  //      ・S が6割以上で、まわりの地の面も版で違う → 「色の変化(地)」
+  //      ・A(D)が6割以上で、ほかの組み合わせがそれぞれ15%未満 → 足された(なくなった)物の色が、帯の、地でなく旧版と成果物で色が同じ
+  //        画素の5%以上にあれば、変わっていない隣の物の続き(その物の形が変わった。棒の高さなど)なので「囲み・図形の作り替え」。
+  //        そうでなければ「足された」「なくなった」(写真のようか、置いた画像の所なら「画像」、そうでなければ「図形・線」)
+  //      ・R が6割以上で、A・D がそれぞれ15%未満 → R の画素が旧版・成果物とも1つのなめらかな面で表せる(7割以上・離れの中央値 6 以下。
+  //        下の分け直しで作った「色が変わった面」の塊は、面であることを fillUnits で確かめてある)なら「色の変化(地・塗り)」。
+  //        旧版・成果物とも置いた画像の所なら「画像の差し替え」。輪郭(色の境目)が旧版と成果物で同じなら「色の変化(塗り・線)」
+  //        (旧版の色 → 成果物の色の多い3組を添える)
+  //      ・A・D・R を合わせて6割以上(物が別の大きさ・形に置き換わった、または、いくつかの物が混じった) → 旧版・成果物とも画像(写真の
+  //        よう・置いた画像)なら「画像の差し替え」、そうでなければ「図・図形が置き換わった」(色の少ない図(イラスト)の画像と、図形の描き直しは、
+  //        透明を平らにした書き出しでは見分けられないので、どちらとも決めない。片方だけが画像のときも、差し替えとは言えない)
+  //   4') 分け直し: 塊を1つの物とみて、確かな手がかり(地のまま・輪郭が同じ・置いた画像など)で種類が決まれば、それを使う。いくつかが
+  //      混じったとしか言えない(4) の最後)ときは、1つの物という見方が崩れている(色が変わった面の上の物が、面の違う画素でつながって
+  //      1つの塊になるなど)ので、塊を、色が変わった面(lookDiff の印 2。色の変わり方がそろう画素どうし)と、それ以外の物(印 1)に分け直し、
+  //      それぞれの種類を 2)〜4) で決める(分けても1つなら、そのまま)。はじめから面と物に分けないのは、写真のような筋の入った地の色の変化が、
+  //      平らな所と筋の所に割れて、どちらも単独では地が決まらなくなるため
+  //   5) 項目の種類: 同じ項目の中に、足された物となくなった物が並ぶ(どちらも決めた画素の15%以上)ときは、物が置き換わったとする
+  //      (どちらも画像なら「画像の差し替え」、そうでなければ「図・図形が置き換わった」)。項目の違う画素(塊にしたもの)の6割以上が同じ種類と
+  //      決まったときだけ種類を付け(いくつもの変化がまとまった項目で、一部の塊の種類を項目全体の種類にしないように)、ほかに並べる種類は
+  //      違う画素の1割以上のものだけ
+  //   返り値: 種類の一覧(違う画素の多い順)。[{ k: 'add' | 'del' | 'img' | 'redraw' | 'swap' | 'color', what?, cols? }]
+  //   置いた画像の手がかり(画素の範囲)にする画像: ほかの画像と接する画像(0.5画素以内に辺が重なるもの)は、透明を平らにした書き出しの断片なので
+  //   除く。ページの画像の半分以上(4つ以上のとき)がほかの画像と接していれば、平らにした書き出しのページとみなし、画像を手がかりにしない
+  //   (図形の所も1枚の画像に描き直されていることがあり、画像だから写真とは言えない)
+  const soloImages = imgs => { const xs = imgs || [], s = xs.filter((r, i) => !xs.some((t, j) => j !== i && t[0] <= r[2] + 0.5 && t[2] >= r[0] - 0.5 && t[1] <= r[3] + 0.5 && t[3] >= r[1] - 0.5)); return xs.length >= 4 && s.length < 0.5 * xs.length ? [] : s; };
+  //   項目の範囲(b)だけを切り出して種類を決める(メモリを抑えるため、旧版はページ全体を写さず、その範囲だけを lookDiff と同じ写し方で写す)
+  //   OI: 旧版の描画、T: 旧版の pt → 成果物の pt、m: 違う画素(成果物の画素。ページ全体)、IN・IO: 手がかりにする画像の範囲(成果物の画素)
+  function lookSortAt(b, NW, OI, T, m, IN, IO) {
+    if (!m) return [];
+    const M = 12, w = NW.w, h = NW.h, X0 = Math.max(0, Math.floor(b[0]) - M), Y0 = Math.max(0, Math.floor(b[1]) - M), X1 = Math.min(w, Math.ceil(b[2]) + M), Y1 = Math.min(h, Math.ceil(b[3]) + M);
+    const LW = X1 - X0, LH = Y1 - Y0;
+    if (LW < 2 || LH < 2) return [];
+    const nd = new Uint8ClampedArray(LW * LH * 4), O = new Uint8ClampedArray(LW * LH * 4), ok = new Uint8Array(LW * LH), mm = new Uint8Array(LW * LH);
+    const k = PC.S, inv = PC.invT(T), ow = OI.w, oh = OI.h, od = OI.d;
+    const exact = Math.abs(T[0] - 1) < 1e-3 && Math.abs(T[1]) < 1e-3 && Math.abs(T[2]) < 0.2 && Math.abs(T[3]) < 0.2 && Math.abs((T.length > 4 ? T[4] : T[0]) - 1) < 1e-3;
+    const a = inv[0], bb = inv[1], d = T.length > 4 ? inv[4] : inv[0], tx = k * inv[2], ty = k * inv[3];
+    for (let v = 0; v < LH; v++) {
+      const y = Y0 + v;
+      nd.set(NW.d.subarray(4 * (y * w + X0), 4 * (y * w + X1)), 4 * v * LW); mm.set(m.subarray(y * w + X0, y * w + X1), v * LW);
+      for (let u = 0; u < LW; u++) {
+        const x = X0 + u, X = a * x - bb * y + tx, Y = bb * x + d * y + ty, i = v * LW + u;
+        if (exact) { const uu = Math.round(X), vv = Math.round(Y); if (uu < 0 || vv < 0 || uu >= ow || vv >= oh) continue; const s0 = (vv * ow + uu) * 4; O[4 * i] = od[s0]; O[4 * i + 1] = od[s0 + 1]; O[4 * i + 2] = od[s0 + 2]; ok[i] = 1; continue; }
+        if (X < 0 || Y < 0 || X > ow - 1 || Y > oh - 1) continue;
+        const uu = Math.min(ow - 2, Math.floor(X)), vv = Math.min(oh - 2, Math.floor(Y)), fx = X - uu, fy = Y - vv, s0 = (vv * ow + uu) * 4, s2 = s0 + ow * 4;
+        for (let c = 0; c < 3; c++) O[4 * i + c] = (od[s0 + c] * (1 - fx) + od[s0 + 4 + c] * fx) * (1 - fy) + (od[s2 + c] * (1 - fx) + od[s2 + 4 + c] * fx) * fy;
+        ok[i] = 1;
+      }
+    }
+    const sh = r => [r[0] - X0, r[1] - Y0, r[2] - X0, r[3] - Y0];
+    return lookSort(sh(b), { w: LW, h: LH, d: nd }, O, ok, mm, (IN || []).map(sh), (IO || []).map(sh));
+  }
+  function lookSort(b, NW, O, ok, m, IN, IO) {
+    if (!O || !ok || !m) return [];
+    const w = NW.w, h = NW.h, nd = NW.d, RW = 6;
+    const x0 = Math.max(0, Math.floor(b[0])), y0 = Math.max(0, Math.floor(b[1])), x1 = Math.min(w, Math.ceil(b[2])), y1 = Math.min(h, Math.ceil(b[3]));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return [];
+    // 1) 違う画素の塊(つながる画素の集まり)。join(j, jj): 画素 j の塊に、となりの画素 jj を入れるか。sub: 分け直した塊(surf: 色が変わった面)
+    const BW = x1 - x0, BH = y1 - y0, seen = new Uint8Array(BW * BH);
+    const grow = (starts, join, out, sub) => {
+      for (const i of starts) {
+        const x = i % w, y = (i - x) / w; if (seen[(y - y0) * BW + x - x0]) continue;
+        const st = [i], px = []; seen[(y - y0) * BW + x - x0] = 1; const bx = [x, y, x + 1, y + 1];
+        while (st.length) {
+          const j = st.pop(), u = j % w, v = (j - u) / w; px.push(j);
+          if (u < bx[0]) bx[0] = u; if (v < bx[1]) bx[1] = v; if (u + 1 > bx[2]) bx[2] = u + 1; if (v + 1 > bx[3]) bx[3] = v + 1;
+          for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+            const uu = u + dx, vv = v + dy; if (uu < x0 || vv < y0 || uu >= x1 || vv >= y1) continue;
+            const jj = vv * w + uu, s = (vv - y0) * BW + uu - x0; if (seen[s] || !join(j, jj)) continue;
+            seen[s] = 1; st.push(jj);
+          }
+        }
+        if (px.length >= LOOK_MIN) out.push({ px, bx, surf: !!sub && m[i] === 2 });
+      }
+      return out;
+    };
+    const starts = []; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = y * w + x; if (m[i] && ok[i]) starts.push(i); }
+    const units = grow(starts, (j, jj) => m[jj] && ok[jj], [], false);
+    //   分け直し(下の 4)): 塊を、色が変わった面(m = 2。色の変わり方(成果物 − 旧版)がそろう画素だけをつなぐ。fillUnits と同じ決め方なので、
+    //   色の変わり方の違う隣の面(足した札など)は別の面)と、それ以外の物(m = 1)に分ける
+    const coh = (j, jj) => Math.abs(nd[4 * jj] - O[4 * jj] - nd[4 * j] + O[4 * j]) <= FILL.tol && Math.abs(nd[4 * jj + 1] - O[4 * jj + 1] - nd[4 * j + 1] + O[4 * j + 1]) <= FILL.tol && Math.abs(nd[4 * jj + 2] - O[4 * jj + 2] - nd[4 * j + 2] + O[4 * j + 2]) <= FILL.tol;
+    const split = U => {
+      const inU = new Uint8Array(BW * BH), at = i => { const x = i % w; return ((i - x) / w - y0) * BW + x - x0; };
+      for (const i of U.px) { inU[at(i)] = 1; seen[at(i)] = 0; }
+      return grow(U.px, (j, jj) => inU[at(jj)] && m[jj] === m[j] && (m[j] !== 2 || coh(j, jj)), [], true);
+    };
+    //   なめらかな面の当てはめ(色ごとに c = a + p(x - mx) + q(y - my))。返り値: { at(画素の番号) → [r, g, b], tol, q(帯のうち面で表せる割合) }
+    const fit = (d, pts) => {
+      const solve = P => {
+        let n = 0, mx = 0, my = 0; for (const i of P) { const x = i % w; mx += x; my += (i - x) / w; n++; } mx /= n; my /= n;
+        let sxx = 0, sxy = 0, syy = 0; const sv = [0, 0, 0], sxv = [0, 0, 0], syv = [0, 0, 0];
+        for (const i of P) { const x = i % w - mx, y = (i - (i % w)) / w - my; sxx += x * x; sxy += x * y; syy += y * y; for (let c = 0; c < 3; c++) { const v = d[4 * i + c]; sv[c] += v; sxv[c] += x * v; syv[c] += y * v; } }
+        const det = sxx * syy - sxy * sxy, M = [0, 1, 2].map(c => { const a = sv[c] / n; if (Math.abs(det) < 1e-9) return [a, 0, 0]; return [a, (sxv[c] * syy - syv[c] * sxy) / det, (syv[c] * sxx - sxv[c] * sxy) / det]; });
+        return { at: i => { const x = i % w - mx, y = (i - (i % w)) / w - my; return M.map(([a, p, q]) => a + p * x + q * y); } };
+      };
+      const res = (F, i) => { const e = F.at(i); return Math.max(Math.abs(d[4 * i] - e[0]), Math.abs(d[4 * i + 1] - e[1]), Math.abs(d[4 * i + 2] - e[2])); };
+      const med = a => a.slice().sort((p, q) => p - q)[a.length >> 1] || 0;
+      //   地: まわりで最も多い色(各色16段階)の画素から始め、なめらかな面を当てはめては、その面に合う画素へ広げる(3回)。
+      //   地にならなかったまわりの画素は、隣にある物(伸びた棒の残り・枠など)
+      const cnt = new Map(), rep = new Map();
+      for (const i of pts) { const key = ((d[4 * i] >> 4) << 8) | ((d[4 * i + 1] >> 4) << 4) | (d[4 * i + 2] >> 4); cnt.set(key, (cnt.get(key) || 0) + 1); if (!rep.has(key)) rep.set(key, i); }
+      const top = [...cnt.entries()].sort((a, c) => c[1] - a[1])[0], c0 = rep.get(top[0]);
+      let sel = pts.filter(i => Math.abs(d[4 * i] - d[4 * c0]) <= 16 && Math.abs(d[4 * i + 1] - d[4 * c0 + 1]) <= 16 && Math.abs(d[4 * i + 2] - d[4 * c0 + 2]) <= 16), F = solve(sel), tol = 16, mad = 0;
+      for (let it = 0; it < 3; it++) {
+        const r = sel.map(i => res(F, i)); mad = med(r); tol = Math.max(16, 4.5 * mad);
+        const nxt = pts.filter(i => res(F, i) <= tol); if (nxt.length < 3) break;
+        sel = nxt; F = solve(sel);
+      }
+      mad = med(sel.map(i => res(F, i))); tol = Math.max(16, 4.5 * mad);
+      return { at: F.at, tol, mad, q: pts.filter(i => res(F, i) <= tol).length / pts.length, near: i => res(F, i) <= tol };
+    };
+    const q4 = (d, i) => ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
+    //   写真のようか: 地でない画素の多い色(各色16段階)の上位8つが7割に満たない
+    const photo = (d, P) => { const cnt = new Map(); for (const i of P) { const key = q4(d, 4 * i); cnt.set(key, (cnt.get(key) || 0) + 1); } const top = [...cnt.values()].sort((a, c) => c - a).slice(0, 8).reduce((t, v) => t + v, 0); return P.length > 0 && top < 0.7 * P.length; };
+    //   PDFに置かれた1つの画像が、塊の枠の半分以上を覆う(透明を平らにした細かい断片は、1つでは覆わないので数えない)
+    const area = r => Math.max(0, r[2] - r[0]) * Math.max(0, r[3] - r[1]), meet = (r, t) => area([Math.max(r[0], t[0]), Math.max(r[1], t[1]), Math.min(r[2], t[2]), Math.min(r[3], t[3])]);
+    //   (ほかの画像と接する画像(0.5画素以内に辺が重なるもの)は、透明を平らにした書き出しの断片なので、置いた画像とみなさない)
+    const placed = (imgs, bx) => (imgs || []).some(r => meet(r, bx) >= 0.5 * area(bx));
+    //   輪郭(色の境目)が旧版と成果物で同じか: 左右・上下の2画素先どうしの色の差が 48 を超える画素を境目とし(となりの1画素との差では、
+    //   ふちのぼかしで差が2画素に分かれて取りこぼす)、1画素のずれは許して、食い違う境目が両方を合わせた境目の2割以下なら同じ
+    //   (境目がほとんどない(枠の1%未満)平らな面・グラデーションも同じとみなす)
+    //   (塊の枠を2画素広げた範囲で見る。物のふちの色の移り変わりが、枠の外側にもかかるため)
+    //   比べるのは、その塊の違う画素とそのすぐ近く(2画素)だけ(範囲の中のほかの変化(文字が動いた所など)の輪郭は比べない)
+    const edgeSame = (bx0, P) => {
+      const bx = [Math.max(0, bx0[0] - 2), Math.max(0, bx0[1] - 2), Math.min(w, bx0[2] + 2), Math.min(h, bx0[3] + 2)];
+      const [ex0, ey0, ex1, ey1] = bx, W = ex1 - ex0, H = ey1 - ey0, eo = new Uint8Array(W * H), en = new Uint8Array(W * H);
+      const zone = new Uint8Array(W * H);
+      for (const i of P) { const x = i % w, y = (i - x) / w; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const u = x + dx - ex0, v = y + dy - ey0; if (u >= 0 && v >= 0 && u < W && v < H) zone[v * W + u] = 1; } }
+      //   (段差 48 を超える画素を境目、16 を超える画素を弱い段差とする。片方の版の境目は、もう一方の版の1画素以内に弱い段差があれば
+      //   同じ所の境目とみなす。淡い色の地と白の境目のように、色によって段差の大きさが変わるため)
+      const step = (d, i, j) => Math.max(Math.abs(d[4 * i] - d[4 * j]), Math.abs(d[4 * i + 1] - d[4 * j + 1]), Math.abs(d[4 * i + 2] - d[4 * j + 2]));
+      const wo = new Uint8Array(W * H), wn = new Uint8Array(W * H);
+      for (let y = ey0; y < ey1; y++) for (let x = ex0; x < ex1; x++) {
+        const i = y * w + x, k2 = (y - ey0) * W + x - ex0;
+        for (const ac of [x > ex0 && x + 1 < ex1 ? [i - 1, i + 1] : null, y > ey0 && y + 1 < ey1 ? [i - w, i + w] : null]) {
+          if (!ac) continue;
+          const [a, c] = ac, so = ok[a] && ok[c] ? step(O, a, c) : 0, sn = step(nd, a, c);
+          if (so > 48) eo[k2] = 1; if (so > 16) wo[k2] = 1;
+          if (sn > 48) en[k2] = 1; if (sn > 16) wn[k2] = 1;
+        }
+      }
+      const near1 = (e, x, y) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const u = x + dx, v = y + dy; if (u >= 0 && v >= 0 && u < W && v < H && e[v * W + u]) return true; } return false; };
+      let uni = 0, bad = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const k2 = y * W + x; if (!zone[k2] || (!eo[k2] && !en[k2])) continue; uni++; if ((eo[k2] && !near1(wn, x, y)) || (en[k2] && !near1(wo, x, y))) bad++; }
+      return uni < 0.01 * zone.reduce((t, v) => t + v, 0) || bad <= 0.2 * uni;
+    };
+    const decide = U => {
+      // 2) まわりの地
+      const ring = [];
+      for (let y = Math.max(0, U.bx[1] - RW); y < Math.min(h, U.bx[3] + RW); y++) for (let x = Math.max(0, U.bx[0] - RW); x < Math.min(w, U.bx[2] + RW); x++) {
+        if (x >= U.bx[0] && x < U.bx[2] && y >= U.bx[1] && y < U.bx[3]) continue;
+        const i = y * w + x; if (ok[i]) ring.push(i);
+      }
+      if (ring.length < 8) return null;
+      const FN = fit(nd, ring), FO = fit(O, ring);
+      //   地が、まわりの半分以上を占め、ばらつきが小さい(中央値 6 以下。平らな地・グラデーションの描き方の揺れは 0〜2)ときだけ。
+      //   写真の上など、ざらつきのある地では、地のままかを確かに言えないので決めない
+      if (FN.q < 0.5 || FO.q < 0.5 || FN.mad > 6 || FO.mad > 6) return null;
+      //   地は、旧版と成果物で同じまわりの部分であること(帯の半分以上の画素が、両方の版で地)。物の境目に沿った細い所では、帯の片側(物)と
+      //   反対側(地)がほぼ半々になり、版ごとに別の側を地とみなして「地の色が変わった」としてしまうため(物のふちが動いた所など)
+      if (ring.filter(i => FN.near(i) && FO.near(i)).length < 0.5 * ring.length) return null;
+      const bgChanged = ring.reduce((t, i) => { const a = FN.at(i), c = FO.at(i); return t + Math.max(Math.abs(a[0] - c[0]), Math.abs(a[1] - c[1]), Math.abs(a[2] - c[2])); }, 0) / ring.length > Math.max(FN.tol, FO.tol);
+      // 3) 違う画素ごとに、旧版・成果物が地のままか
+      const A = [], D = [], S = [], R = [];
+      for (const i of U.px) { const ob = FO.near(i), nb = FN.near(i); (ob && !nb ? A : nb && !ob ? D : ob && nb ? S : R).push(i); }
+      const n = U.px.length;
+      // 4) 種類
+      //   足された(なくなった)物の色が、まわりの帯の、地でない画素にも5%以上あれば、まわりの物の続き(形が変わった)
+      //   (まわりの物は、旧版と成果物で色が同じ(各色16以内)画素だけで見る。同じく消えた・足された物の別の所を「続き」と数えないように。
+      //   違う画素の印では見ない: 文字の変化の所のまわりは、色が変わっていても違う画素から外してあるため)
+      const same = i => Math.abs(O[4 * i] - nd[4 * i]) <= 16 && Math.abs(O[4 * i + 1] - nd[4 * i + 1]) <= 16 && Math.abs(O[4 * i + 2] - nd[4 * i + 2]) <= 16;
+      const ext = (d, P, Fd) => { const mc = [0, 1, 2].map(c => P.map(i => d[4 * i + c]).sort((p, q) => p - q)[P.length >> 1]); return ring.filter(i => same(i) && !Fd.near(i) && Math.abs(d[4 * i] - mc[0]) <= Fd.tol && Math.abs(d[4 * i + 1] - mc[1]) <= Fd.tol && Math.abs(d[4 * i + 2] - mc[2]) <= Fd.tol).length >= 0.05 * ring.length; };
+      const imgN = photoN => photoN || placed(IN, U.bx), imgO = photoO => photoO || placed(IO, U.bx);
+      let k = null, what = null, cols = null, mix = false;
+      if (S.length >= 0.6 * n && bgChanged) { k = 'color'; what = '地'; }
+      else if (A.length >= 0.6 * n && D.length < 0.15 * n && R.length < 0.15 * n) { if (ext(nd, A, FN)) { k = 'redraw'; what = '図形・線'; } else { k = 'add'; what = imgN(photo(nd, A)) ? '画像' : '図形・線'; } }
+      else if (D.length >= 0.6 * n && A.length < 0.15 * n && R.length < 0.15 * n) { if (ext(O, D, FO)) { k = 'redraw'; what = '図形・線'; } else { k = 'del'; what = imgO(photo(O, D)) ? '画像' : '図形・線'; } }
+      else if (R.length >= 0.6 * n && A.length < 0.15 * n && D.length < 0.15 * n && (U.surf || (() => { const so = fit(O, R), sn = fit(nd, R); return so.q >= 0.7 && sn.q >= 0.7 && so.mad <= 6 && sn.mad <= 6; })())) { k = 'color'; what = '地・塗り'; }   // 一様な面のまま色だけ変わった(地・塗り。色が変わった面の塊は、面であることを fillUnits で確かめてある)
+      else if (R.length >= 0.6 * n && A.length < 0.15 * n && D.length < 0.15 * n && placed(IN, U.bx) && placed(IO, U.bx)) k = 'img';   // 置かれた画像の中身が変わった(旧版・成果物とも画像)
+      else if (R.length >= 0.6 * n && A.length < 0.15 * n && D.length < 0.15 * n && edgeSame(U.bx, U.px)) {   // 形(輪郭)はそのままで、色だけが変わった
+        //   形(輪郭)はそのままで、色だけが変わった
+        const pairs = new Map(); for (const i of R) { const key = q4(O, 4 * i) * 4096 + q4(nd, 4 * i), e = pairs.get(key); if (e) e.c++; else pairs.set(key, { c: 1, o: [O[4 * i], O[4 * i + 1], O[4 * i + 2]], n: [nd[4 * i], nd[4 * i + 1], nd[4 * i + 2]] }); }
+        k = 'color'; what = '塗り・線'; cols = [...pairs.values()].sort((a, c) => c.c - a.c).slice(0, 3).map(e => ({ o: e.o, n: e.n }));
+      }
+      else if (A.length + D.length + R.length >= 0.6 * n) { mix = true; k = imgN(photo(nd, [...A, ...R])) && imgO(photo(O, [...D, ...R])) ? 'img' : 'swap'; }   // 画像の差し替えは、旧版・成果物とも画像のときだけ
+      return k ? { k, what, cols, mix } : null;
+    };
+    //   4') 塊を1つの物とみて、確かな手がかり(地のまま・輪郭が同じ・置いた画像など)で種類が決まれば、それを使う。いくつかが混じったとしか
+    //   言えない(上の最後の場合)ときは、1つの物という見方が崩れている(色が変わった面の上の物が、面の違う画素でつながって1つの塊になるなど)
+    //   ので、塊を面と物に分け直し、それぞれの種類を決める(分けても1つなら、そのまま)
+    const acc = new Map(), put = (r, n) => { const key = r.k + (r.what || ''), e = acc.get(key) || { k: r.k, what: r.what ? [r.what] : undefined, cols: r.cols, n: 0 }; e.n += n; acc.set(key, e); };
+    for (const U of units) {
+      const r = decide(U);
+      if (r && r.mix) { const subs = split(U); if (subs.length > 1) { for (const V of subs) { const r2 = decide(V); if (r2) put(r2, V.px.length); } continue; } }
+      if (r) put(r, U.px.length);
+    }
+    //   同じ項目の中に、なくなった物と足された物が並ぶ(どちらも違う画素の15%以上)ときは、物が置き換わったとする(枠の作り直しなど)
+    const tot = [...acc.values()].reduce((t, e) => t + e.n, 0), sumK = kk => [...acc.values()].filter(e => e.k === kk);
+    const addE = sumK('add'), delE = sumK('del'), nA = addE.reduce((t, e) => t + e.n, 0), nD = delE.reduce((t, e) => t + e.n, 0);
+    if (nA > 0 && nD > 0 && nA >= 0.15 * tot && nD >= 0.15 * tot) {
+      const img = addE.some(e => (e.what || []).includes('画像')) && delE.some(e => (e.what || []).includes('画像')), key = img ? 'img' : 'swap';   // なくなった物・足された物とも画像なら差し替え
+      for (const e of [...addE, ...delE]) acc.delete(e.k + (e.what || []).join(''));
+      const e = acc.get(key) || { k: img ? 'img' : 'swap', cols: null, n: 0 }; e.n += nA + nD; acc.set(key, e);
+    }
+    //   項目の違う画素(塊にしたもの)の6割以上が同じ種類と決まったときだけ、種類を付ける(いくつもの変化がまとまった項目で、一部の塊の種類を
+    //   項目全体の種類にしないように)
+    //   ほかに並べる種類は、違う画素の1割以上を占めるものだけ
+    const all = units.reduce((t, U) => t + U.px.length, 0), out = [...acc.values()].sort((a, c) => c.n - a.n);
+    if (!out.length || out[0].n < 0.6 * all) return [];
+    return out.filter((e, i) => !i || e.n >= 0.1 * all).map(({ k, what, cols }) => ({ k, ...(what ? { what } : {}), ...(cols ? { cols } : {}) }));
+  }
+  //   種類ごとの項目の見出し(how)。画面の言い回しは ui.js の sortText
+  const SORT_HOW = x => ({ img: '旧版から画像が差し替わった所', redraw: '旧版から囲み・図形が作り替えられた所', swap: '旧版の図・図形が置き換わった所', add: `旧版になかった${(x.what || []).join('・')}が足された所`, del: `旧版の${(x.what || []).join('・')}がなくなった所`, color: `旧版から${(x.what || []).join('・')}の色が変わった所` })[x.k] || '旧版から見た目が変わった所（文字以外）';
   // ---- 移動の見分け(旧版から見た目が変わった所のうち、動かしただけの所) ----
   //   旧版をページ全体の1つの位置合わせで成果物に重ねると、ページの中で動かしたブロック・写真・アイコンなどは、元の所と移った先の両方が
   //   違いになり、違いのまとまりごとに項目が出る(動かしただけで何十件にもなる。動いたことも、中身が同じかも分からない)。
@@ -8133,13 +8509,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           }
         }
         const rel = (b, o0) => [b[0] - o0[0] * k, b[1] - o0[1] * k, b[2] - o0[0] * k, b[3] - o0[1] * k];
+        //   置かれた画像の範囲(画素): 見た目の違いが画像の差し替えかを見るのに使う(旧版の画像は、成果物の画素に写す)
+        const IMGN = soloImages((await PC.imageBoxes(newDoc, q)).map(r => r.map(v => v * k))), IMGO = soloImages((await PC.imageBoxes(oldDoc, mp.p)).map(r => PC.mapBox(mp.Tr, r).map(v => v * k)));
         for (const { box: b, text, fill, fills, other, members } of lookKinds(boxes, o)) {
           const nbPt = b.map(v => v / k), [cx, cy] = PC.center(nbPt);
           if (vis.some(r => cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3])) continue;
           const d = await pageAt(cx, cy), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], nb = rel(b, o0);
-          (d.looks || (d.looks = [])).push({ nbox: nb, pnb: members && members.length > 1 ? members.map(x => rel(x, o0)) : null, text, fill, fills: (fills || []).slice(0, 3).map(f => ({ o: f.o, n: f.n })), other, old: { p: mp.p, box: PC.mapBox(PC.invT(mp.Tr), nbPt).map(v => v * k), M: pxM(mp.Tr, o0) } });
+          (d.looks || (d.looks = [])).push({ nbox: nb, pnb: members && members.length > 1 ? members.map(x => rel(x, o0)) : null, text, fill, fills: (fills || []).slice(0, 3).map(f => ({ o: f.o, n: f.n })), other, sorts: text ? null : lookSortAt(b, NW, OI, mp.Tr, lk.m, IMGN, IMGO), old: { p: mp.p, box: PC.mapBox(PC.invT(mp.Tr), nbPt).map(v => v * k), M: pxM(mp.Tr, o0) } });
           total++;
         }
+        lk.m = null;   // 種類を決め終えたので、違う画素を手放す(メモリの上限の目安を守るため)
         //   移動した範囲: 1か所1件(動き・移動元・中身が同じか)。範囲の中で、動かして重ねても違う所は、見た目の違いとして別に出す
         //   (旧版の切り抜き・パタパタ表示は、動かした旧版の所を重ねる)。字の変化の項目のうち、範囲の中で、動かして重ねると画素まで同じもの
         //   (並びが変わって「消えた字」「旧版にない字」に分かれた、動かしただけの字)は、移動の項目に含める
@@ -8699,7 +9078,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (g.fs.length < 2) continue;
         const base = g.fs.slice().sort((a, b) => rk(a) - rk(b) || pos(a, b))[0];
         //   中の項目: 表示に使うものだけを写す(位置の順)。成果物だけで見るチェックは、その中身(j)・重さ(level)も
-        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
+        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, sorts: f.sorts, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
         const seen = new Set();
         base.pnboxes = g.bs.filter(b => { const k = b.map(Math.round).join(','); if (seen.has(k)) return false; seen.add(k); return true; });
         base.moreNboxes = []; base.nbox = PC.union(g.bs).map(Math.trunc); base.box = base.nbox.slice();
@@ -8866,7 +9245,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (let q = 0; q < newDoc.numPages; q++) JP.push({ q, B: NQ.has(q) ? NQ.get(q).B : await PC.pageText(newDoc, q) });
     G.at('old', '表の商品ごとの照合'); await PC.tick();
     await mergePages(P, src, JP, newDoc, NQ, warn);
-    await recordPages(P, src, JP, newDoc, NQ);
+    await recordPages(P, src, JP, newDoc, NQ, warn);
     // 旧版(任意)があれば、成果物の字が旧版から変わったかを求める(原稿のない部分の変化・前回のままの見分けに使う)
     const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP) : null;
     if (OLD) await relax();
@@ -9104,9 +9483,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (x.text) f.moveText = true;
       }
       for (const x of d.looks || []) {   // 旧版から見た目が変わった所(字の見た目、または写真・図版・色・線など。文字の変化で説明できない描画の違い)
-        const f = add(p + 1, 'C3', x.nbox, x.replaced ? `${x.replaced}から移ってきた中身` : x.text || '', x.text ? '旧版から字の見た目が変わった所（色・太さ・書体など）' : x.replaced ? '旧版の中身が、移ってきた中身に置き換わった所' : x.inMove ? '旧版から移動した範囲の中で、見た目が違う所' : x.fills && x.fills.length && !x.other ? '旧版から色が変わった所（地・塗り）' : '旧版から見た目が変わった所（文字以外）', '', '', x.nbox);
+        //   種類(lookSort。足された・なくなった・画像の差し替え・囲み・図形の作り替え・色の変化)が決まったものは、それを見出しにする
+        const sk = !x.text && !x.replaced && !x.inMove && x.sorts && x.sorts.length ? x.sorts : null;
+        const f = add(p + 1, 'C3', x.nbox, x.replaced ? `${x.replaced}から移ってきた中身` : x.text || '', x.text ? '旧版から字の見た目が変わった所（色・太さ・書体など）' : x.replaced ? '旧版の中身が、移ってきた中身に置き換わった所' : x.inMove ? '旧版から移動した範囲の中で、見た目が違う所' : sk ? SORT_HOW(sk[0]) : '旧版から見た目が変わった所（文字以外）', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'look', pnboxes: x.pnb || [x.nbox], old: x.old });
-        if (!x.text && x.fills && x.fills.length) Object.assign(f, x.other ? { fills: x.fills } : { fill: x.fills[0], fills: x.fills });
+        if (sk) f.sorts = sk;
+        //   色の見本(fills)は添える。「色が変わった」の見出し(fill)は、種類を色の変化と決めたときだけ(画素の形だけでは、平らな地の上に
+        //   図形を足した・消した所も色の変化に見えるため)
+        if (!x.text && x.fills && x.fills.length) { f.fills = x.fills; if (sk && sk[0].k === 'color' && !x.other) f.fill = x.fills[0]; }
         if (x.text) f.lookText = true;
         if (x.inMove) f.inMove = true;
         if (x.replaced) Object.assign(f, { replaced: true, moreNboxes: x.more || [] });
@@ -9437,6 +9821,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.fromOld === 'look' && f.replaced) return [S.runMode === 'old' ? '前回の中身が置き換わった' : '旧版の中身が置き換わった', `ここにあった${S.runMode === 'old' ? '前回' : '旧版'}の中身（写真・図・色・線など）が成果物になく、移ってきた中身（「移動した所」の項目）になっています。なくなってよいか確認`];
     if (f.fromOld === 'look' && f.inMove) return [S.runMode === 'old' ? '前回から移動した中の違い' : '旧版から移動した中の違い', '動かした範囲の中で、動かした元の所と重ねても違う所です。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look' && f.lookText) return [S.runMode === 'old' ? '前回から字の見た目が変わった' : '旧版から字の見た目が変わった', '字は同じで、色・太さ・書体などの見た目が変わっています。意図した変更か、切り抜き（パタパタ）で確認'];
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) {   // 種類(見た目で決めたもの)。同じ所に別の種類もあれば、説明に並べる
+      const prev = S.runMode === 'old' ? '前回' : '旧版', [t, m] = sortText(f.sorts[0], prev), more = f.sorts.slice(1).map(x => sortText(x, prev)[0]);
+      return [t, `${m}${more.length ? `（同じ所で、ほかに：${more.join('・')}）` : ''}。意図した変更か、切り抜き（パタパタ）で確認`];
+    }
     if (f.fromOld === 'look' && f.fill) return [S.runMode === 'old' ? '前回から色が変わった' : '旧版から色が変わった', '地や囲みの塗りの色が変わっています（枠の範囲。上の字・線のふちの色の変わり方も含みます）。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look' && f.fills && f.fills.length) return [S.runMode === 'old' ? '前回から見た目が変わった' : '旧版から見た目が変わった', '色・写真・図・線など、文字以外の見た目が変わっています（近い所の違いをまとめて1件。枠は違う所ごと）。意図した変更か、切り抜き（パタパタ）で確認'];
     if (f.fromOld === 'look') return [S.runMode === 'old' ? '前回から見た目が変わった' : '旧版から見た目が変わった', '写真・図・色・線など、文字以外の見た目が変わっています。意図した変更か、切り抜き（パタパタ）で確認'];
@@ -9545,12 +9933,27 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.fromOld === 'look' && f.replaced) return `<div class="what">前の中身がなく、${esc(f.show)}になっています</div>`;
     if (f.fromOld === 'look' && f.inMove) return '<div class="what">動かした範囲の中で、見た目（写真・図・色・線など）が違います</div>';
     if (f.fromOld === 'look' && f.lookText) return `<div class="what">${q(f.show)}の見た目（色・太さ・書体など）が変わっています（字は同じ）</div>`;
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) {
+      const cols = f.sorts.flatMap(x => x.cols || []), fc = cols.length ? cols : f.fills || [];
+      return `<div class="what">${esc(f.sorts.map(x => sortText(x, S.runMode === 'old' ? '前回' : '旧版')[1]).join('。'))}${fc.length && f.sorts.some(x => x.k === 'color') ? `（色：${fc.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}）` : ''}</div>`;
+    }
     if (f.fromOld === 'look' && f.fill) return `<div class="what">色が変わっています：${f.fills.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}</div>`;
     if (f.fromOld === 'look' && f.fills && f.fills.length) return `<div class="what">文字以外の見た目（写真・図・線など）と色が変わっています（色：${f.fills.map(c => `${swatch(c.o)} → ${swatch(c.n)}`).join('、')}）</div>`;
     if (f.fromOld === 'look') return '<div class="what">文字以外の見た目（写真・図・色・線など）が変わっています</div>';
     if (f.kind === 'layout' || f.kind === 'image') return `<div class="what">${esc(f.show.replace(/[（）]/g, ''))}</div>`;
     if (f.cat === 'C2' || f.cat === 'A' || f.cat === 'C1') return '<div class="what">見た目が変わっています（文字データがないため、切り抜きで確認）</div>';
     return f.show ? `<div class="what">${esc(clipMid(geta(f.show)))}</div>` : '';
+  }
+  //   旧版から見た目が変わった所の種類(analyze.js の lookSort): [見出し, 説明]
+  function sortText(x, prev) {
+    const w = (x.what || []).join('・') || '図形・線';
+    if (x.k === 'img') return [`${prev}から画像が差し替わった`, '画像（写真・図）の中身が変わっています（差し替え・トリミング・大きさの変更など）'];
+    if (x.k === 'redraw') return [`${prev}から囲み・図形が作り替えられた`, `${w}の形・大きさ・位置が変わっています`];
+    if (x.k === 'swap') return [`${prev}の図・図形が置き換わった`, `${prev}の図・図形が、別の物に置き換わっています（図の差し替え、または囲み・図形の作り替え）`];
+    if (x.k === 'add') return [`${prev}になかった${w}が足された`, `${prev}になかった${w}があります`];
+    if (x.k === 'del') return [`${prev}の${w}がなくなった`, `${prev}にあった${w}がなくなっています`];
+    if (x.k === 'color') return [`${prev}から${w}の色が変わった`, `${w}の色が変わっています`];
+    return [`${prev}から見た目が変わった`, '文字以外の見た目が変わっています'];
   }
   //   色の見本(色が変わった所): 小さな四角と #rrggbb
   function hex(c) { return '#' + (c || [0, 0, 0]).map(v => Math.max(0, Math.min(255, +v || 0)).toString(16).padStart(2, '0')).join(''); }
@@ -9566,6 +9969,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.fromOld === 'look' && f.replaced) return `前の中身がなく、${f.show}になっている`;
     if (f.fromOld === 'look' && f.inMove) return '移動した範囲の中の見た目の違い（写真・図・色・線など）';
     if (f.fromOld === 'look' && f.lookText) return `「${f.show}」の見た目の変化（色・太さ・書体など。字は同じ）`;
+    if (f.fromOld === 'look' && f.sorts && f.sorts.length) { const cols = f.sorts.flatMap(x => x.cols || []); return f.sorts.map(x => sortText(x, S.runMode === 'old' ? '前回' : '旧版')[0]).join('・') + (cols.length ? `：${cols.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}` : ''); }
     if (f.fromOld === 'look' && f.fill) return `色の変化（地・塗り）：${f.fills.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}`;
     if (f.fromOld === 'look' && f.fills && f.fills.length) return `見た目の変化（写真・図・線など）と色の変化：${f.fills.map(c => `${hex(c.o)}→${hex(c.n)}`).join('、')}`;
     if (f.fromOld === 'look') return '見た目の変化（写真・図・色・線など。文字以外）';

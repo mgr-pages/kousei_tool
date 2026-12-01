@@ -55,7 +55,9 @@
       const box = union(rects);
       if (items.some(q => q.s === it.str && iou(q.box, box) > 0.6)) { wide = false; continue; }
       const idx = items.length;
-      items.push({ s: it.str, box, vert, size, font: fontOf(page, it.fontName) });
+      //   bl: 字が並ぶ線(基準線)の高さ(pt。横組みで回転していない文字列だけ)。PDFに書かれた確かな位置で、同じ行かを決めるのに使う
+      //   (インクに合わせた字の枠は、字の形で高さが変わり、大きな字と小さな字で行がずれて見える)
+      items.push({ s: it.str, box, vert, size, font: fontOf(page, it.fontName), bl: vert || rot ? null : vp.convertToViewportPoint(e, f)[1] });
       // 全角の空白・2つ以上続く空白のあとの字には印(見出しと中身の区切りとして、まとまりを分ける)
       let ws = '';
       chs.forEach((ch, i) => { if (!ch.trim()) { ws += ch; return; } chars.push({ c: ch, k: PC.fold(ch), box: rects[i], it: idx, brk: wide || /\u3000|\s{2,}/.test(ws), sp: spc || !!ws }); ws = ''; wide = false; spc = false; });
@@ -232,6 +234,7 @@
         if (c[2] - c[0] > 4 && c[3] - c[1] > 4) out.push(c);
       }
     }
+    page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(画像の多いページで、照合中のメモリが上限の目安を超えないように)
     return out;
   };
 
