@@ -103,22 +103,22 @@
     return { pos: { K: Uint32Array.from(K), X0: Float32Array.from(X0), X1: Float32Array.from(X1), Y: Float32Array.from(Y) }, adv: { C: Uint32Array.from(C), W: Float32Array.from(W) } };
   };
   PC.glyphPos = async (doc, pno) => (await opGlyphs(doc, pno)).pos;
-  //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 同じ字(照合用の字)で、字の並ぶ線の高さの差が字の大きさの半分以内、
-  //   左右がその字の文字列の範囲(字の大きさの半分の余裕)にあるものを、前から順に探す(重ねて描いた文字列は、ページの文字データでは1つにして
-  //   あるので、描画の命令の字のほうが多い。範囲を見ないと、重ねて描いた2回目の字を、次の文字列の同じ字に当ててしまう)。当たった字は、左右の位置を
-  //   描画の命令のものにする。当たらない字は割り振りのまま
+  //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 前の字を当てた所より後ろの描画の命令の字のうち、同じ字(照合用の字)で、
+  //   字の並ぶ線の高さの差が字の大きさの半分以内、左右がその字の文字列の範囲(字の大きさの半分の余裕)にある、最初のもの(探す範囲は決めない。
+  //   重ねて描いた文字列はページの文字データでは1つにしてあり、ページの外の字は文字データにないので、描画の命令の字のほうが多い。範囲を見ないと、
+  //   重ねて描いた2回目の字を、次の文字列の同じ字に当ててしまう)。当たった字は、左右の位置を描画の命令のものにする。当たらない字は割り振りのまま
   const placeGlyphs = (chars, items, G) => {
     if (!G || !G.K.length) return;
-    const { K, X0, X1, Y } = G, n = K.length;
+    const { K, X0, X1, Y } = G, byK = new Map();
+    for (let t = 0; t < K.length; t++) { let a = byK.get(K[t]); if (!a) byK.set(K[t], a = []); a.push(t); }
     let p = 0;
     for (const c of chars) {
       const it = items[c.it]; if (!it || it.vert || it.bl == null) continue;
-      const kc = c.k.codePointAt(0);
-      //   (先の16字に見つからなければ 400字まで探す: 重ねて描いた文字列は、ページの文字データでは1つにしてあるため、描画の命令の字が多い)
-      for (const lim of [16, 400]) {
-        let hit = -1;
-        for (let t = p; t < n && t < p + lim; t++) if (K[t] === kc && Math.abs(Y[t] - it.bl) <= 0.5 * it.size && X0[t] >= it.box[0] - 0.5 * it.size && X1[t] <= it.box[2] + 0.5 * it.size) { hit = t; break; }
-        if (hit >= 0) { c.box = [X0[hit], c.box[1], X1[hit], c.box[3]]; p = hit + 1; break; }
+      const a = byK.get(c.k.codePointAt(0)); if (!a) continue;
+      let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < p) lo = m + 1; else hi = m; }
+      for (let i = lo; i < a.length; i++) {
+        const t = a[i];
+        if (Math.abs(Y[t] - it.bl) <= 0.5 * it.size && X0[t] >= it.box[0] - 0.5 * it.size && X1[t] <= it.box[2] + 0.5 * it.size) { c.box = [X0[t], c.box[1], X1[t], c.box[3]]; p = t + 1; break; }
       }
     }
     //   文字列の枠の左右も、字の枠に合わせる(文字列の幅には、まとめたときに入れた空白の分などが入ることがあるため)
