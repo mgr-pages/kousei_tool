@@ -2880,6 +2880,112 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 1 || t[1] > 1 || t[2] < B.w - 1 || t[3] < B.h - 1) ? t : null; };
   PC.outside = (t, b) => { const [x, y] = PC.center(b); return x < t[0] || x > t[2] || y < t[1] || y > t[3]; };
 
+  // ---- 字の書かれた位置: 描画の命令(文字を書く命令と、書く位置・書体・字の大きさ・字間・語間・長体・ベースラインの上下)から、字ごとの左右の位置を求める ----
+  //   ページの文字データ(pdf.js の getTextContent)には文字列ごとの位置と幅しかなく、字の位置をその幅から割り振ると、欧文の字ごとの幅の違い・
+  //   字間・語間の分だけずれる。描画の命令の字の位置は、PDFに書かれた確かな位置
+  //   描画の命令は、ページごとに1回だけ読み、次の2つを数値の並びで覚えておく(文書を閉じるまで。1字あたり 24 バイト: 100万字で約 24MB):
+  //   ・pos: 横組みで、表示の上で回転していない字(ページの /Rotate も含めて見る)の { K: 照合用の字の番号, X0, X1: 左右, Y: 字の並ぶ線の高さ }(pt、ページの左上が原点)
+  //   ・adv: 文字を書く命令のすべての字の { C: 字の番号, W: 送り幅(1000 分の1 em。直後の字送りの調整を含む) }(PC.glyphWidths が使う)
+  //   字は、ページの文字データと同じ形にそろえる(pdf.js が文字データで行う正規化 normalizeUnicode: 合字(ﬁ など)をばらした字にするなど。
+  //   ばらした字は、送りを字数で等分する)。字の送りは pdf.js の描き方と同じ(縦組みは下へ進む。q・Q では字の位置も保存・復元する)
+  const GOPS = new WeakMap();
+  const norm = u => (pdfjsLib.normalizeUnicode ? pdfjsLib.normalizeUnicode(u) : u);
+  const opGlyphs = (doc, pno) => {
+    let byDoc = GOPS.get(doc); if (!byDoc) GOPS.set(doc, byDoc = new Map());
+    if (!byDoc.has(pno)) byDoc.set(pno, readGlyphs(doc, pno));   // 同時に呼ばれても1回だけ読む
+    return byDoc.get(pno);
+  };
+  const readGlyphs = async (doc, pno) => {
+    const K = [], X0 = [], X1 = [], Y = [], C = [], W = [];
+    try {
+      const page = await doc.getPage(pno + 1), vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS, VT = vp.transform;
+      const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+      //   書体: 描画の命令を読んだ直後は、まだ解決していないことがある(ブラウザの pdf.js は、書体を読み込んでから解決する)ので、解決を待つ
+      const ids = new Set(); for (let k = 0; k < ol.fnArray.length; k++) if (ol.fnArray[k] === O.setFont) ids.add(ol.argsArray[k][0]);
+      const fonts = new Map();
+      await Promise.all([...ids].map(async id => fonts.set(id, await Promise.race([new Promise(r => page.commonObjs.get(id, r)), new Promise(r => setTimeout(() => r(null), 5000))]))));
+      const I = [1, 0, 0, 1, 0, 0];
+      //   描画の状態(q・Q で保存・復元されるもの): 変換・書体・字の大きさ・字間・語間・長体・ベースラインの上下・行送り(と、pdf.js と同じく字の位置)
+      let g = { ctm: I, fm: [0.001, 0, 0, 0.001, 0, 0], fs: 1, cs: 0, ws: 0, hs: 1, rise: 0, lead: 0, vert: false, dvm: null }, tm = I, tlm = I;
+      const stack = [], move = (tx, ty) => { tlm = mul(tlm, [1, 0, 0, 1, tx, ty]); tm = tlm; };
+      const show = arr => {
+        for (const gl of arr || []) {
+          if (typeof gl === 'number') {   // 字送りの調整(1000 分の1 em。正の数で横組みは左へ、縦組みは下へ)
+            tm = mul(tm, g.vert ? [1, 0, 0, 1, 0, -gl * g.fs / 1000] : [1, 0, 0, 1, -gl * g.fs / 1000 * g.hs, 0]);
+            if (W.length) W[W.length - 1] -= gl;
+            continue;
+          }
+          if (!gl) continue;
+          const sp = g.cs + (gl.isSpace ? g.ws : 0), us = gl.unicode == null ? [] : [...norm(String(gl.unicode))];
+          for (const ch of us) { C.push(ch.codePointAt(0)); W.push((gl.width || 0) / us.length); }
+          if (g.vert) {   // 縦組み: 下へ進む(pdf.js と同じ: 送り = 縦の送り幅 × 字の大きさ − 字間・語間)
+            const vm = gl.vmetric || g.dvm, w = vm ? -vm[0] : gl.width || 1000;
+            tm = mul(tm, [1, 0, 0, 1, 0, -(w * g.fm[0] * g.fs - sp)]);
+            continue;
+          }
+          const w = (gl.width || 0) * g.fm[0] * g.fs;
+          if (us.some(ch => ch.trim())) {
+            const M = mul(VT, mul(g.ctm, tm)), rot = Math.abs(M[1]) > 1e-3 * Math.abs(M[0]) || Math.abs(M[2]) > 1e-3 * Math.abs(M[3]) || M[0] <= 0;
+            if (!rot) {
+              const x0 = M[4] + M[2] * g.rise, y = M[5] + M[3] * g.rise, dx = M[0] * w * g.hs / us.length;
+              us.forEach((ch, t) => { K.push(PC.fold(ch).codePointAt(0)); X0.push(x0 + t * dx); X1.push(x0 + (t + 1) * dx); Y.push(y); });
+            }
+          }
+          tm = mul(tm, [1, 0, 0, 1, (w + sp) * g.hs, 0]);
+        }
+      };
+      for (let k = 0; k < ol.fnArray.length; k++) {
+        const fn = ol.fnArray[k], a = ol.argsArray[k];
+        if (fn === O.save) stack.push({ g, tm, tlm });
+        else if (fn === O.restore) { const t = stack.pop(); if (t) ({ g, tm, tlm } = t); }
+        else if (fn === O.transform) g = { ...g, ctm: mul(g.ctm, a) };
+        else if (fn === O.paintFormXObjectBegin) { stack.push({ g, tm, tlm }); if (a && a[0]) g = { ...g, ctm: mul(g.ctm, a[0]) }; }
+        else if (fn === O.paintFormXObjectEnd) { const t = stack.pop(); if (t) ({ g, tm, tlm } = t); }
+        else if (fn === O.beginText) { tm = I; tlm = I; }
+        else if (fn === O.setFont) { const f = fonts.get(a[0]); g = { ...g, fm: (f && f.fontMatrix) || [0.001, 0, 0, 0.001, 0, 0], fs: a[1], vert: !!(f && f.vertical), dvm: (f && f.defaultVMetrics) || null }; }
+        else if (fn === O.setTextMatrix) { tlm = Array.from(a); tm = tlm; }
+        else if (fn === O.moveText) move(a[0], a[1]);
+        else if (fn === O.setLeadingMoveText) { g = { ...g, lead: -a[1] }; move(a[0], a[1]); }
+        else if (fn === O.nextLine) move(0, -g.lead);
+        else if (fn === O.setLeading) g = { ...g, lead: a[0] };
+        else if (fn === O.setCharSpacing) g = { ...g, cs: a[0] };
+        else if (fn === O.setWordSpacing) g = { ...g, ws: a[0] };
+        else if (fn === O.setHScale) g = { ...g, hs: a[0] / 100 };
+        else if (fn === O.setTextRise) g = { ...g, rise: a[0] };
+        //   (pdf.js 4 は、字の位置を変えて書く命令(' と ")も showText に書き換えて渡す。書き換えない版のために残す)
+        else if (fn === O.showText || fn === O.showSpacedText) show(a[0]);
+        else if (fn === O.nextLineShowText) { move(0, -g.lead); show(a[0]); }
+        else if (fn === O.nextLineSetSpacingShowText) { g = { ...g, ws: a[0], cs: a[1] }; move(0, -g.lead); show(a[2]); }
+      }
+      page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(メモリの上限の目安を守るため。このページの描画の命令は、ここでしか読まない)
+    } catch (e) { K.length = C.length = 0; }
+    return { pos: { K: Uint32Array.from(K), X0: Float32Array.from(X0), X1: Float32Array.from(X1), Y: Float32Array.from(Y) }, adv: { C: Uint32Array.from(C), W: Float32Array.from(W) } };
+  };
+  PC.glyphPos = async (doc, pno) => (await opGlyphs(doc, pno)).pos;
+  //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 前の字を当てた所より後ろの描画の命令の字のうち、同じ字(照合用の字)で、
+  //   字の並ぶ線の高さの差が字の大きさの半分以内、左右がその字の文字列の範囲(字の大きさの半分の余裕)にある、最初のもの(探す範囲は決めない。
+  //   重ねて描いた文字列はページの文字データでは1つにしてあり、ページの外の字は文字データにないので、描画の命令の字のほうが多い。範囲を見ないと、
+  //   重ねて描いた2回目の字を、次の文字列の同じ字に当ててしまう)。当たった字は、左右の位置を描画の命令のものにする。当たらない字は割り振りのまま
+  const placeGlyphs = (chars, items, G) => {
+    if (!G || !G.K.length) return;
+    const { K, X0, X1, Y } = G, byK = new Map();
+    for (let t = 0; t < K.length; t++) { let a = byK.get(K[t]); if (!a) byK.set(K[t], a = []); a.push(t); }
+    let p = 0;
+    for (const c of chars) {
+      const it = items[c.it]; if (!it || it.vert || it.bl == null) continue;
+      const a = byK.get(c.k.codePointAt(0)); if (!a) continue;
+      let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < p) lo = m + 1; else hi = m; }
+      for (let i = lo; i < a.length; i++) {
+        const t = a[i];
+        if (Math.abs(Y[t] - it.bl) <= 0.5 * it.size && X0[t] >= it.box[0] - 0.5 * it.size && X1[t] <= it.box[2] + 0.5 * it.size) { c.box = [X0[t], c.box[1], X1[t], c.box[3]]; p = t + 1; break; }
+      }
+    }
+    //   文字列の枠の左右も、字の枠に合わせる(文字列の幅には、まとめたときに入れた空白の分などが入ることがあるため)
+    const span = new Map();
+    for (const c of chars) { const it = items[c.it]; if (!it || it.vert || it.bl == null) continue; const s = span.get(c.it); if (!s) span.set(c.it, [c.box[0], c.box[2]]); else { s[0] = Math.min(s[0], c.box[0]); s[1] = Math.max(s[1], c.box[2]); } }
+    for (const [k, [x0, x1]] of span) items[k].box = [x0, items[k].box[1], x1, items[k].box[3]];
+  };
+
   // ---- ページの文字データ: 1字ずつ { c: 字, k: 照合用の字, box, it: まとまりの番号 } ----
   //   同じ位置に同じ文字列が重ねて描かれたもの(縁取りの文字など)は1つにする
   //   書体の名前(太字の指示の確認に使う)。ページを描画したあとでないと分からないため、分からなければ ''
@@ -2889,7 +2995,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const items = [], chars = [];
     let wide = false, spc = false;   // 直前に幅の広い空白(全角の空白など)があった・直前に空白があった(英語の語の切れ目を戻すのに使う)
     for (const it of tc.items) {
-      if (!it.str || !it.str.trim()) { if (it.str) spc = true; if (it.str && (it.str.includes('\u3000') || it.width >= 0.6 * (Math.hypot(it.transform[2], it.transform[3]) || 1))) wide = true; continue; }
+      //   空白だけの文字列: 目に見える幅(字の大きさの JOIN を超えるもの)があるときだけ、語の切れ目の印にする(幅のない空白は、書き出したソフトが
+      //   文字列の切れ目に置いただけのもので、字の間は空いていない。layout.js の語の決め方と同じ)
+      //   (幅は、字の並ぶ向きの送り(縦組みの文字列は高さ)で、前の字の大きさと比べる。空白の文字列そのものの字の大きさは、ごく小さくしてあることがある)
+      if (!it.str || !it.str.trim()) { const z = Math.hypot(it.transform[2], it.transform[3]) || 1, zp = items.length ? items[items.length - 1].size : z, adv = (tc.styles[it.fontName] || {}).vertical ? it.height : it.width; if (it.str && adv > 0.1 * zp) spc = true; if (it.str && (it.str.includes('\u3000') || it.width >= 0.6 * z)) wide = true; continue; }
       const st = tc.styles[it.fontName] || {}, [a, b, c, d, e, f] = it.transform;
       const size = Math.hypot(c, d) || Math.hypot(a, b) || 1, chs = [...it.str], n = chs.length, vert = !!st.vertical;
       const asc = st.ascent ? Math.min(st.ascent, 1) : 0.88, desc = st.descent ? Math.min(-st.descent, 0.3) : 0.12;
@@ -2921,22 +3030,31 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       let ws = '';
       chs.forEach((ch, i) => { if (!ch.trim()) { ws += ch; return; } chars.push({ c: ch, k: PC.fold(ch), box: rects[i], it: idx, brk: wide || /\u3000|\s{2,}/.test(ws), sp: spc || !!ws }); ws = ''; wide = false; spc = false; });
     }
+    placeGlyphs(chars, items, await PC.glyphPos(doc, pno));   // 字の左右の位置は、描画の命令の確かな位置にする
     // 少しずらして重ねて描いた文字(影・縁取り)で、ほかの文字列の一部だけが重なって描かれたものも除く。
     //   重なる相手の文字列の、その所の字(前後に字1つ分の余裕)に同じ字の並びがあるときだけ除く。行の枠に重なるだけの別の字
     //   (行の中に上書きで入れた字・注記の番号・ルビなど。相手の文字列のどこかに同じ字があっても、その所の字でなければ別の字)は残す
     const key = s => s.replace(/\s/g, '');
     const byIt = new Map(); chars.forEach(c => { let l = byIt.get(c.it); if (!l) byIt.set(c.it, l = []); l.push(c); });
-    const there = (j, it) => {   // まとまり j の字のうち、枠 it.box の所(字1つ分広げる)にある字の並び
-      const m = it.vert ? 0 : it.size, n = it.vert ? it.size : 0, b = [it.box[0] - m, it.box[1] - n, it.box[2] + m, it.box[3] + n];
-      return (byIt.get(j) || []).filter(c => { const [x, y] = PC.center(c.box); return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]; }).map(c => c.c).join('');
+    //   重なって描かれたかは、字の並びの位置で決める: 相手の文字列(まとまり j)の中の同じ字の並びの所(字の枠。描画の命令の位置)と、この文字列の
+    //   始まりの位置のずれが、この文字列の字の送りの半分以内(字の並ぶ向き)・字の大きさの半分以内(上下)のとき(「同じ字が同じ位置にある」)
+    const there = (j, it, t) => {
+      const cs = byIt.get(j) || [], s = key(items[j].s), n = [...t].length, adv = (it.vert ? it.box[3] - it.box[1] : it.box[2] - it.box[0]) / Math.max(1, n);
+      for (let p = s.indexOf(t); p >= 0; p = s.indexOf(t, p + 1)) {
+        const q = [...s.slice(0, p)].length, xs = cs.slice(q, q + n); if (xs.length < n) continue;
+        const e = union(xs.map(c => c.box)), [ex, ey] = PC.center(e), [ix, iy] = PC.center(it.box);
+        if (it.vert ? Math.abs(e[1] - it.box[1]) <= 0.5 * adv && Math.abs(ex - ix) <= 0.5 * it.size : Math.abs(e[0] - it.box[0]) <= 0.5 * adv && Math.abs(ey - iy) <= 0.5 * it.size) return true;
+      }
+      return false;
     };
-    const drop = items.map((it, k) => { const t = key(it.s); return !!t && items.some((o, j) => j !== k && key(o.s).length > t.length && key(o.s).includes(t) && inter(o.box, it.box) >= 0.6 * Math.min(area(o.box), area(it.box)) && there(j, it).includes(t)); });
+    const drop = items.map((it, k) => { const t = key(it.s); return !!t && items.some((o, j) => j !== k && key(o.s).length > t.length && key(o.s).includes(t) && inter(o.box, it.box) >= 0.6 * Math.min(area(o.box), area(it.box)) && there(j, it, t)); });
     // 仕上がりの範囲(trim)・裁ち落としの範囲(bleed)。PDFに書かれていなければ null
     const bx = page.pcBoxes, vr = r => { const p = vp.convertToViewportRectangle(r); return [Math.min(p[0], p[2]), Math.min(p[1], p[3]), Math.max(p[0], p[2]), Math.max(p[1], p[3])]; };
     const trim = bx && bx.TrimBox ? vr(bx.TrimBox) : null, bleed = bx && bx.BleedBox ? vr(bx.BleedBox) : null;
-    if (!drop.some(Boolean)) return { w: vp.width, h: vp.height, trim, bleed, items, chars };
+    //   字の並びは、PDFの中に書かれた順がばらばらのページだけ、字の位置から読む順に並べ直す(layout.js の PC.readingOrder)
+    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items, chars, rotate: vp.rotation });
     const map = []; let n = 0; drop.forEach((x, k) => { map[k] = x ? -1 : n++; });
-    return { w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })) };
+    return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })), rotate: vp.rotation });
   };
 
   // ---- 字の枠を、描画した画像の字の形(インク)に合わせる(表示の枠がずれないように) ----
@@ -3017,22 +3135,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   命令の字を順につないだ並びの中で、文字列を前から順に探し、見つかった所の幅を使う(見つからない文字列は null)。合字(fi など)の幅は字数で等分
   PC.glyphWidths = async (doc, pno, T) => {
     try {
-      const page = await doc.getPage(pno + 1), ops = await page.getOperatorList(), OPS = pdfjsLib.OPS, G = [], W = [];
-      for (let i = 0; i < ops.fnArray.length; i++) {
-        if (ops.fnArray[i] !== OPS.showText) continue;
-        for (const g of ops.argsArray[i][0] || []) {
-          if (typeof g === 'number') { if (W.length) W[W.length - 1] -= g; continue; }
-          if (!g || g.unicode == null) continue;
-          const u = [...String(g.unicode)]; if (!u.length) continue;
-          for (const ch of u) { G.push(ch); W.push((g.width || 0) / u.length); }
-        }
-      }
+      //   描画の命令の字と送り幅(字の位置を求めるときに、いっしょに読んで覚えてある。ページの文字データと同じ形にそろえた字)
+      const { C: G, W } = (await opGlyphs(doc, pno)).adv;
       const out = new Array(T.items.length).fill(null); let pos = 0;
       T.items.forEach((it, idx) => {
-        const s = [...it.s], n = s.length; if (!n) return;
+        const s = [...it.s].map(ch => ch.codePointAt(0)), n = s.length; if (!n) return;
         for (let p = pos; p + n <= G.length && p - pos <= 4000; p++) {
           let ok = true; for (let t = 0; t < n && ok; t++) ok = G[p + t] === s[t];
-          if (ok) { out[idx] = W.slice(p, p + n); pos = p + n; return; }
+          if (ok) { out[idx] = Array.from(W.subarray(p, p + n)); pos = p + n; return; }
         }
       });
       return out;
@@ -3049,6 +3159,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   同じ行でも全角の空白や1字分以上のすき間がある所(「締切日　2027年…」のような見出しと中身)は切る(デザインで別々に配置されることが多いため)
   //   返り値: [[開始, 終了), ...]。大きすぎるまとまりは maxLen 字ごとに切る
   PC.blocksOf = (cs, items, maxLen = 400) => {
+    //   (字の並びは、layout.js の PC.readingOrder で読む順にしてある(書いた順がばらばらのページだけ並べ直す)。その段落(rpara)では切らない: PC.readingOrder の行のかけらは、
+    //   表の1行を書いた順に続けて書いたものを1つにする(行の中の読む順を保つため)ので、表の行どうしが「次の行」で1つの段落になる。それで切ると、
+    //   行の終わりの欄と次の行の始めの欄が1つのまとまりになり、欄を単位に探すチェック(品番と価格の組など)が崩れる(価格・計算のチェックの試験で
+    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の下がる量・間・左右の余裕は
+    //   段落と同じ数。字の大きさの比と、互いにいちばん近いことは見ない))
     const out = []; let s = 0, bx = null;
     for (let k = 0; k < cs.length; k++) {
       if (k > s) {
@@ -3826,6 +3941,202 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       return ks;
     });
     return { toks, lines: out };
+  };
+
+  // ---- 読む順: ページの字(PC.pageText の chars)の読む順を決める。PDFの中の書いた順が使えるページはそのまま、ばらばらのページは字の位置から並べ直す ----
+  //   PDFの中の字の順(書き出したソフトが書いた順)は、読む順とは限らない(1字ずつ・まとまりごとにばらばらの順で書かれることがある)。
+  //   照合の部品は、字の並びを読む順として使う(段落の切れ目・語の切れ目・原稿の文の探し方・差し込みの値の探し方)ので、ここで1回だけ組み立てる:
+  //   ・行: 横組みは基準線(PDFに書かれた確かな位置。字の大きさの SAME 以内)、縦組みは字の列の中心(同じく)でまとめ、行の中は字の並ぶ向きに並べる。
+  //     行の字は、となりの字と重ならない(字詰めでわずかに重なるだけ)ので、同じ基準線でも、ほかの文字列の字と、字の並ぶ向きに重なりの合計が
+  //     字の大きさ(小さいほう)の LAYER 倍を超えて重なる文字列は、別の行にする(行の上に重ねて置いた文字列: 書き込みの見本など)。
+  //     字の間が字の大きさ以上(FIELD)空く所は別のかけら(段の間・別に置いた欄)。ただし、PDFの中で続けて書かれた字(書いた順でとなり)は、空きに
+  //     よらずつなぐ(表の1行を欄ごとに続けて書いたもの。書き出したソフトが同じ行として書いた。段組みの段は、ふつう段ごとに書かれるので、
+  //     左の段の行と右の段の行が書いた順でとなりになることはない)
+  //   ・PDFの中の書いた順は、書き出したソフトの意図(どこまでが1つの欄・段か、どの順に読むか)を表す確かな情報なので、使える所では使う。
+  //     書いた順が使えるか: 位置で決めた段落の中の行の組(下の「次の行」の組)のうち、あとの行が、書いた順(かけらの字のいちばん早い順番)で
+  //     前の行の3つ以内あとに書かれている割合。段落の行は、書いた順が読む順のPDFでは続けて書かれる(デザインの上で枠が散らばっていても、
+  //     枠の中の行は続けて書かれる)ので、この割合はほぼ1になる。書いた順がでたらめなら、たまたま3つ以内に入る割合(3 ÷ (かけらの数 − 1))ほどに
+  //     なる。組が5つ以上あって、この割合が、でたらめなときの割合と1の中間に満たないページは、書いた順がばらばらとみなす。行の中で左右にとなり合う
+  //     字が、書いた順でもとなり合っている割合(書いた順に書かれていれば ほぼ1、1字ずつばらばらなら ほぼ0)が中間(0.5)に満たないページ(字の組が
+  //     20以上)も同じ(段落の行の組が少ないページでも見分けられるように)。
+  //     書いた順が使えるページは、書いた順のまま読む(並べ直さない)。書いた順は、同じ文書の版を重ねて物を動かしても変わらない。位置で組み立てると、
+  //     行の上に重ねて置いた字・詰めて置いた約物・散らばった書き込みなどで、順が崩れたり、旧版と成果物で配置が少し違うだけで順が変わったりした。
+  //     書いた順がばらばらのページだけ、位置から読む順を組み立てる: 同じ基準線の上のかけらは1つの行として字の並ぶ向きに読み(表の行・名刺の
+  //     「T　電話番号」。表の欄と段組みの段は位置だけでは見分けられないので、行として読む)、段落は上から(同じ高さなら左から)並べる
+  //   ・上付き・下付きの小さな字(字の大きさが SUP 倍以下)は、上下が重なる行(字の高さの3割以上)に入れる(注記の番号など。行の中の字として読む)。
+  //     行の字と重なる小さな字(上と同じ決まり。ルビ・行の上に重ねて置いた字)は入れない
+  //   ・段落: かけら L の次の行は、L の下(字の大きさの STEP 以上下がる)で、間が字の大きさの NEXT 未満、左右が重なり(字1つ分の余裕)、字の大きさが
+  //     近い(SUP 倍から 1/SUP 倍)かけらのうち、いちばん近いもの(互いにいちばん近いときだけ。縦組みは左の列)。PC.blocksOf の「次の行」と同じ決まりを、
+  //     書いた順でなく位置の上で使う
+  //   ・行の中の字の順: 1つの文字列の中は書いた順、別の文字列の字どうしは字の中心の位置の順
+  //   字の前の空き(sp・brk)は、PDFの中の前の字が並べ直したあとも前の字なら、そのまま使う。そうでなければ、同じ行の中では字の間の空き
+  //   (字の大きさの JOIN を超えれば sp、FIELD 以上なら brk)、かけらの頭では、前と別の段落なら brk
+  //   返り値: T(chars を並べ直したもの。並べ直す必要がなければそのまま)。chars に rline(行のかけらの番号)・rpara(段落の番号)を付ける
+  const NEXT = 1.5, STEP = 0.3, SUP = 0.8, LAYER = 0.8;
+  //   2つの字の集まりの、字の並ぶ向きの重なりの長さの合計(a0・a1: 字の並ぶ向きの始まり・終わり)
+  const overlap = (A, B, a0, a1) => { let s = 0; for (const j of A) for (const i of B) { const o = Math.min(a1(j), a1(i)) - Math.max(a0(j), a0(i)); if (o > 0) s += o; } return s; };
+  PC.readingOrder = T => {
+    const C = T.chars, I = T.items, n = C.length;
+    //   ページを 90°・270° 回して表示するページは、字の並ぶ線の高さ(bl)が表示の上の行の位置にならないので、書いた順のまま読む
+    if (!n || (T.rotate || 0) % 180) return T;
+    const itm = j => I[C[j].it] || {}, sz = j => itm(j).size || 1;
+    //   行の中の字の順: 1つの文字列の中の字は書いた順(文字列は、書いた順に字の並ぶ向きへ置かれる。字詰めで前の字の枠に重ねて置いた約物も)。
+    //   別の文字列の字どうしは、字の中心の位置の順(約物は字の枠の片側にだけ字があり、詰めて置くと枠の始まりの順が読む順と逆になるため)
+    const lineOrder = (js, a0, a1) => {
+      const by = new Map(); for (const j of js) { const k = C[j].it; if (!by.has(k)) by.set(k, []); by.get(k).push(j); }
+      const qs = [...by.values()].map(q => q.sort((p, r) => p - r)), at = qs.map(() => 0), mid = j => (a0(j) + a1(j)) / 2, out = [];
+      for (let t = 0; t < js.length; t++) {
+        let b = -1;
+        for (let u = 0; u < qs.length; u++) if (at[u] < qs[u].length && (b < 0 || mid(qs[u][at[u]]) < mid(qs[b][at[b]]) || (mid(qs[u][at[u]]) === mid(qs[b][at[b]]) && qs[u][at[u]] < qs[b][at[b]]))) b = u;
+        out.push(qs[b][at[b]++]);
+      }
+      return out;
+    };
+    const H = [], V = [], R = [];
+    for (let j = 0; j < n; j++) { const it = itm(j); (it.vert ? V : it.bl != null ? H : R).push(j); }
+    const segs = [], rowOf = [];   // rowOf: かけらの基準線(縦組みは字の列)の組の番号
+    let row = 0;
+    //   行のかけら: along(字の並ぶ向きの始まり・終わり)、key(行の位置)で並べ、まとめて切る
+    const lineUp = (idx, key, a0, a1) => {
+      const ord = idx.slice().sort((p, q) => key(p) - key(q));
+      const groups = []; let g = null;
+      for (const j of ord) {
+        if (g && Math.abs(key(j) - g.k) <= SAME * Math.min(sz(j), g.z)) { g.js.push(j); continue; }
+        g = { k: key(j), z: sz(j), js: [j] }; groups.push(g);
+      }
+      for (const G of groups) {
+        //   同じ基準線でも、字が重なる文字列は同じ行にしない(行の字は、となりの字と重ならないか、字詰めでわずかに重なるだけ。重なるのは、
+        //   行の上に重ねて置いた別の文字列: 書き込みの見本など)。文字列を書いた順に、字の重なりが LAYER 以下の重ね(層)に入れる
+        const byIt = new Map();
+        for (const j of G.js) { const k = C[j].it; if (!byIt.has(k)) byIt.set(k, []); byIt.get(k).push(j); }
+        const layers = [];
+        for (const js of [...byIt.values()].sort((p, q) => Math.min(...p) - Math.min(...q))) {
+          const z = Math.min(...js.map(sz)), L = layers.find(L => overlap(js, L.js, a0, a1) <= LAYER * Math.min(z, L.z));
+          if (L) { L.js.push(...js); L.z = Math.min(L.z, z); } else layers.push({ js: js.slice(), z });
+        }
+        for (const L of layers) {
+          const gid = ++row, js = lineOrder(L.js, a0, a1);
+          let cur = [js[0]];
+          for (let t = 1; t < js.length; t++) {
+            const p = js[t - 1], q = js[t], z = Math.max(sz(p), sz(q)), gap = a0(q) - a1(p);
+            if (gap >= FIELD * z && Math.abs(p - q) !== 1) { segs.push(cur); rowOf.push(gid); cur = []; }
+            cur.push(q);
+          }
+          segs.push(cur); rowOf.push(gid);
+        }
+      }
+    };
+    lineUp(H, j => itm(j).bl, j => C[j].box[0], j => C[j].box[2]);
+    lineUp(V, j => (C[j].box[0] + C[j].box[2]) / 2, j => C[j].box[1], j => C[j].box[3]);
+    //   回転した字は、文字列ごとに書いた順のまま
+    const rot = new Map(); for (const j of R) { const k = C[j].it; if (!rot.has(k)) rot.set(k, []); rot.get(k).push(j); }
+    for (const js of rot.values()) { segs.push(js); rowOf.push(++row); }
+    const S = segs.map((js, id) => {
+      const b = PC.union(js.map(j => C[j].box)), zs = js.map(sz).sort((p, q) => p - q);
+      return { id, js, b, z: zs[zs.length >> 1], o: itm(js[0]).vert ? 'v' : itm(js[0]).bl != null ? 'h' : 'r', first: Math.min(...js), row: rowOf[id] };
+    });
+    //   次の行か(PC.blocksOf の「次の行」と同じ決まり。下の段落の組み立てにも使う)
+    const nextOf = (a, c) => {
+      if (a.o !== c.o || a.o === 'r' || c.z < SUP * a.z || c.z > a.z / SUP) return false;
+      const z = Math.max(a.z, c.z);
+      if (a.o === 'h') return c.b[1] >= a.b[1] + STEP * z && c.b[1] - a.b[3] < NEXT * z && c.b[0] < a.b[2] + z && c.b[2] > a.b[0] - z;
+      return c.b[2] <= a.b[2] - STEP * z && a.b[0] - c.b[2] < NEXT * z && c.b[1] < a.b[3] + z && c.b[3] > a.b[1] - z;
+    };
+    //   段落の「次の行」の組(互いにいちばん近いものだけ)。xs: 使うかけら
+    //   候補は、上下(縦組みは左右)の位置で並べた中の、次の行になりうる範囲だけを見る(次の行は字の大きさが SUP 倍から 1/SUP 倍なので、
+    //   上の行の字の大きさの 1/SUP 倍までの範囲。かけらの数の2乗の手間にならないように)。距離が同じなら xs の前のものを選ぶ
+    const dist = (a, c) => (a.o === 'h' ? c.b[1] - a.b[1] : a.b[2] - c.b[2]) * 1000 + (a.o === 'h' ? Math.abs(c.b[0] - a.b[0]) : Math.abs(c.b[1] - a.b[1]));
+    const lower = (A, v) => { let lo = 0, hi = A.length; while (lo < hi) { const m = (lo + hi) >> 1; if (A[m] < v) lo = m + 1; else hi = m; } return lo; };
+    const links = xs => {
+      const nxt = new Map(), prv = new Map(), at = new Map(xs.map((x, i) => [x, i]));
+      const Hs = xs.filter(x => x.o === 'h').sort((a, c) => a.b[1] - c.b[1]), Ht = Hs.map(x => x.b[1]);
+      const Vs = xs.filter(x => x.o === 'v').sort((a, c) => c.b[2] - a.b[2]), Vr = Vs.map(x => -x.b[2]);
+      const better = (a, c, best) => !best || dist(a, c) < dist(a, best) || (dist(a, c) === dist(a, best) && at.get(c) < at.get(best));
+      for (const a of xs) {
+        let best = null; const zmax = a.z / SUP;
+        if (a.o === 'h') { for (let t = lower(Ht, a.b[1] + STEP * a.z); t < Hs.length && Ht[t] < a.b[3] + NEXT * zmax; t++) { const c = Hs[t]; if (c !== a && nextOf(a, c) && better(a, c, best)) best = c; } }
+        else if (a.o === 'v') { for (let t = lower(Vr, -(a.b[2] - STEP * a.z)); t < Vs.length && -Vr[t] > a.b[0] - NEXT * zmax; t++) { const c = Vs[t]; if (c !== a && nextOf(a, c) && better(a, c, best)) best = c; } }
+        if (best) nxt.set(a, best);
+      }
+      for (const [a, c] of nxt) { const cur = prv.get(c); if (!cur || dist(a, c) < dist(cur, c) || (dist(a, c) === dist(cur, c) && at.get(a) < at.get(cur))) prv.set(c, a); }
+      return { nxt, prv, pairs: [...nxt].filter(([a, c]) => prv.get(c) === a) };
+    };
+    //   書いた順が使えるか(2つの割合。どちらも、間に書かれた、字の大きさの違う字(ルビ・圏点・割注など。SUP 倍未満か 1/SUP 倍を超える字)は数えない):
+    //   ・段落の中の行の組のうち、あとの行が書いた順で前の行の3つ以内あとに書かれている割合(字の大きさの近いかけらで数える)が、でたらめな順のときの
+    //     割合(組ごとに 3 ÷ (字の大きさの近いかけらの数 − 1))と1の中間以上(組が5つ以上のとき)
+    //   ・行の中で左右にとなり合う字が、書いた順でもとなり合っている(間に字の大きさの近い字が書かれていない)割合が 0.5 以上(字の組が20以上のとき)
+    const near = (z, y) => y >= SUP * z && y <= z / SUP;
+    const byFirst = S.slice().sort((a, c) => a.first - c.first), rank = new Map(byFirst.map((x, r) => [x, r])), zsorted = S.map(x => x.z).sort((p, q) => p - q);
+    const nComp = z => lower(zsorted, z / SUP + 1e-9) - lower(zsorted, SUP * z - 1e-9);
+    const L0 = links(S).pairs;
+    let follow = 0, expect = 0;
+    for (const [a, c] of L0) {
+      expect += Math.min(1, 3 / Math.max(1, nComp(a.z) - 1));
+      const ra = rank.get(a), rc = rank.get(c);
+      if (rc <= ra || rc - ra > 400) continue;
+      let k = 0; for (let r = ra + 1; r < rc && k < 3; r++) if (near(a.z, byFirst[r].z)) k++;
+      if (k < 3) follow++;
+    }
+    const adjacent = (p, q) => { const lo = Math.min(p, q), hi = Math.max(p, q); if (hi - lo > 64) return false; const z = sz(p); for (let j = lo + 1; j < hi; j++) if (near(z, sz(j))) return false; return true; };
+    let adj = 0, cp = 0; for (const x of S) for (let t = 1; t < x.js.length; t++) { cp++; if (adjacent(x.js[t - 1], x.js[t])) adj++; }
+    const ordered = (L0.length < 5 || follow >= (expect + L0.length) / 2) && (cp < 20 || adj >= 0.5 * cp);
+    const ro = { follow, pairs: L0.length, adj, charPairs: cp, ordered };   // 書いた順が使えるかの数(調べるとき・知らせに使う)
+    //   書いた順が使えるページは、書いた順のまま読む(並べ直さない。行・段落も組み立てない)
+    if (ordered) return { ...T, ro };
+    //   書いた順がばらばらのページ: 同じ基準線の上で、字の並ぶ向きにとなり合うかけらをつなぐ(かけらは基準線の組ごとに、並ぶ向きの順に作ってある)
+    const live = S.map(() => true);
+    for (let t = 1; t < S.length; t++) {
+      let a = t - 1; while (a >= 0 && !live[a]) a--;
+      const A = a >= 0 ? S[a] : null, B = S[t];
+      if (!A || A.o === 'r' || A.o !== B.o || A.row !== B.row) continue;
+      A.js = A.js.concat(B.js); A.b = PC.union([A.b, B.b]); A.first = Math.min(A.first, B.first); live[t] = false;
+    }
+    //   上付き・下付き: 小さな字のかけらを、上下が重なる大きな字の行に入れる(横組みだけ)。上付き・下付きは行の字の流れの中にある(行の字の
+    //   間・端に置かれ、行の字と左右に重ならない)ので、行の字と左右に重なる小さな字(行の上に重ねて置いた字: ルビ・書き込みの見本など)は入れない
+    //   (入れると、行の字と左右の位置で並べたときに、2つの文が1字ずつ混ざる)
+    const x0 = j => C[j].box[0], x1 = j => C[j].box[2], cross = (s, m) => overlap(s.js, m.js, x0, x1) > LAYER * s.z;
+    //   (候補は、上下の位置で並べた中の、上下が重なりうる範囲だけを見る。行の枠は、入れた小さな字の分だけ広がるので、範囲に余裕をとる)
+    const HS = S.filter(x => x.o === 'h').sort((a, c) => a.b[1] - c.b[1]), HT = HS.map(x => x.b[1]), hmax = 3 * HS.reduce((m, x) => Math.max(m, x.b[3] - x.b[1]), 0);
+    for (const s of S) {
+      if (s.o !== 'h' || !live[s.id]) continue;
+      let best = null, bo = 0;
+      for (let t = lower(HT, s.b[1] - hmax); t < HS.length && HT[t] < s.b[3] + hmax; t++) {
+        const m = HS[t];
+        if (m === s || !live[m.id] || s.z > SUP * m.z) continue;
+        const ov = Math.min(s.b[3], m.b[3]) - Math.max(s.b[1], m.b[1]);
+        if (ov < 0.3 * (s.b[3] - s.b[1]) || s.b[0] < m.b[0] - m.z || s.b[2] > m.b[2] + m.z || ov < bo || (ov === bo && best && m.id > best.id) || cross(s, m)) continue;
+        bo = ov; best = m;
+      }
+      if (best) { best.js = lineOrder(best.js.concat(s.js), x0, x1); best.b = PC.union([best.b, s.b]); best.first = Math.min(best.first, s.first); live[s.id] = false; }
+    }
+    const L = S.filter(s => live[s.id]);
+    //   段落: 次の行(互いにいちばん近いものだけ)
+    const { nxt, prv } = links(L), paras = [];
+    for (const a of L) {
+      if (prv.has(a) && nxt.get(prv.get(a)) === a) continue;   // 段落の頭ではない
+      const P = []; let x = a, guard = 0;
+      while (x && guard++ < L.length) { P.push(x); const y = nxt.get(x); x = y && prv.get(y) === x ? y : null; }
+      paras.push(P);
+    }
+    //   段落どうしの順(書いた順がばらばらのページ): 上から(同じ高さなら左から)
+    paras.sort((p, q) => (p[0].b[1] - q[0].b[1]) || (p[0].b[0] - q[0].b[0]));
+    //   並べ直した順と、字の前の空き
+    const order = [], line = new Int32Array(n), para = new Int32Array(n), rowc = new Int32Array(n);
+    paras.forEach((P, pi) => P.forEach(s => s.js.forEach(j => { order.push(j); line[j] = s.id; para[j] = pi; rowc[j] = s.row; })));
+    if (order.length !== n) return { ...T, ro };   // (念のため: 数が合わなければ並べ直さない)
+    if (order.every((j, t) => j === t)) { C.forEach((c, j) => { c.rline = line[j]; c.rpara = para[j]; }); return { ...T, ro }; }
+    const out = order.map((j, t) => {
+      const c = { ...C[j], rline: line[j], rpara: para[j] };
+      const p = t ? order[t - 1] : -1;
+      if (p === j - 1) return c;   // PDFの中でも前の字: 空きはそのまま
+      if (p < 0) return { ...c, sp: false, brk: false };
+      if (line[p] === line[j] || rowc[p] === rowc[j]) {   // 同じ行(同じかけら、または同じ基準線の上のかけら): 字の間の空き
+        const it = itm(j), z = Math.max(sz(p), sz(j)), gap = it.vert ? C[j].box[1] - C[p].box[3] : C[j].box[0] - C[p].box[2];
+        return { ...c, sp: gap > JOIN * z, brk: gap >= FIELD * z };
+      }
+      return { ...c, sp: false, brk: para[p] !== para[j] };
+    });
+    return { ...T, chars: out, ro };
   };
 })();
 
@@ -5455,7 +5766,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const expected = (x, P) => { const v = seen.get(ckey(x, P)); if (!v) return false; const all = [...v.all].filter(g => g !== x.g), hit = [...v.hit].filter(g => g !== x.g); return all.length >= 1 && hit.length >= 0.5 * all.length; };
     //   成果物に載る列: 値のある行のうち3割以上(1行だけの差し込みでは1行)で、値がそのまま見つかる列(共通の情報の中だけに見つかるものは数えない)
     const printed = new Set(), byCol = new Map(), colKey = x => x.g.t.sheet.name + ':' + x.f.c;
-    for (const x of res) { const k = colKey(x); if (!byCol.has(k)) byCol.set(k, { rs: new Set(), hit: new Set() }); const v = byCol.get(k); v.rs.add(x.g); if ([...x.own.values()].some(hs => hs.length)) v.hit.add(x.g); }
+    for (const x of res) { const k = colKey(x); if (!byCol.has(k)) byCol.set(k, { rs: new Set(), hit: new Set(), t: x.g.t, label: x.f.label }); const v = byCol.get(k); v.rs.add(x.g); if ([...x.own.values()].some(hs => hs.length)) v.hit.add(x.g); }
     for (const [k, v] of byCol) if (v.hit.size >= Math.max(1, 0.3 * v.rs.size)) printed.add(k);
     // 見つからない値の、成果物の値: ほかの行で同じ列の値があった行の位置の字(印のない字から、その位置の決まった字を除く)、
     //   その字がなければ(ほかの値の字に置き換わったものなど)その位置の字(共通の情報の字と決まった字を除く)、なければいちばん近い字の並び
@@ -5659,7 +5970,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const got = new Set(G.filter(g => g.t === t).map(g => g.r)), rest = t.recs.filter(r => !got.has(r));
       if (rest.length && got.size >= 0.5 * t.recs.length) missing.push({ t, rows: rest });
     }
-    return { tables: T, groups: G, res, printed, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
+    //   列ごとの数え切り(結果のお知らせに出す): 値のある行の数・成果物に値が見つかった行の数・載る列とみなしたか
+    const cols = [...byCol].map(([k, v]) => ({ t: v.t, label: v.label, n: v.rs.size, hit: v.hit.size, printed: printed.has(k) }));
+    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
   };
   PC.mergeBox = boxOfJs;
 })();
@@ -7026,6 +7339,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     warn.push(`${names(used)}の表の1行が成果物の1ページ${res.groups.some(g => g.pages.length >= 2) ? '（表・裏）' : ''}に載る差し込み印刷として、行ごとに照合しました（${res.groups.length}行・成果物${mq.size}ページ）`);
     if (lost.size) warn.push(`${names(lost)}にも成果物と同じ値の行がありますが、${names(used)}の行のほうがよく合うため、照合に使っていません`);
     if (res.multi) warn.push(`成果物の${res.multi}ページは、1ページに2件以上の行が載っているようです。差し込み印刷の照合は1ページ1件（表・裏）のものだけに対応しているため、2件目以降の行は照合していません（「成果物に見当たらない行」として知らせることがあります）`);
+    //   照合しなかった列(値のある行の3割未満でしか成果物に見つからず、成果物に載らない列とみなしたもの)を、列ごとに数えて知らせる
+    //   (表のすべての行で書き方が違う列(電話番号の区切りなど)も、ここに入る。黙って照合から外さない)
+    const skipped = (res.cols || []).filter(c => !c.printed && c.n);
+    if (skipped.length) warn.push(`${names(new Set(skipped.map(c => c.t.sheet)))}のうち、成果物に載らない列とみなして照合していない列があります：${skipped.map(c => `${c.label}（値のある${c.n}行のうち、成果物に見つかった行 ${c.hit}）`).join('、')}。載るはずの列なら、成果物での書き方が表と違わないか確認してください`);
     for (const m of res.missing) warn.push(`${sheets.get(m.t.sheet).label}の${m.rows.length}行（${m.rows.slice(0, 8).map(r => r.rn).join('・')}${m.rows.length > 8 ? 'ほか' : ''}行目）は、成果物に見当たりませんでした（作らないものなら問題ありません）`);
   }
   // 差し込み印刷の行ごとの照合の項目: 値が違う・見当たらない値。すべて一致したページは、まとめて1件(一覧には出さない)

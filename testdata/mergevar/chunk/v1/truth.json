@@ -1,0 +1,58 @@
+{
+ "seed": 1,
+ "variant": "chunk",
+ "edits": [
+  {
+   "page": 0,
+   "type": "titledrop",
+   "before": "専務取締役",
+   "after": "",
+   "size": 5.5,
+   "box": [
+    125,
+    151,
+    201,
+    170
+   ]
+  },
+  {
+   "page": 7,
+   "type": "tmpl_en",
+   "before": "1-2-3 Kakuucho, Kita-ku, Kakuu Building",
+   "after": "1-2-3 Kakuucho, Kita-kt, Kakuu Building",
+   "size": 5.5,
+   "box": [
+    125,
+    554,
+    399,
+    573
+   ]
+  },
+  {
+   "page": 2,
+   "type": "title",
+   "before": "常務取締役",
+   "after": "常務取中役",
+   "size": 5.5,
+   "box": [
+    125,
+    151,
+    201,
+    170
+   ]
+  },
+  {
+   "page": 3,
+   "type": "roman",
+   "before": "SORANO",
+   "after": "SORADO",
+   "size": 10.6,
+   "box": [
+    355,
+    312,
+    503,
+    349
+   ]
+  }
+ ]
+}

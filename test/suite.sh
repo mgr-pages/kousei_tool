@@ -13,6 +13,8 @@
 #   コメント(マーカー・付箋と返信)で指示を入れたPDF原稿は、testdata/annot2 を照合し、test/annot2/evaluate.py で採点する
 #   旧版から動かしただけの所(1か所1件の「移動した所」)は、testdata/move を照合し、test/move/evaluate.py で採点する
 #   旧版から見た目が変わった所の種類は、testdata/lookkind を照合し、test/lookkind/evaluate.py で採点する
+#   文章の照合・差し込み印刷の組み方の一覧(PDFの中の字の書き方・並べ方と、一部は組み方を変えたもの)は、testdata/textvar・testdata/mergevar を照合し、
+#   test/textvar/run.sh・test/mergevar/run.sh で採点する
 #   性質の試験(正解を決めなくても成り立つはずのこと。test/props/check.py): 同じPDFを原稿と成果物・旧版と成果物に入れたら照合の項目は0件、
 #   注釈で指示した原稿と直していない成果物では変化の項目は0件、注釈の数＝結果に指示として出た数。あわせて、架空のPDFに誤りを無作為に
 #   入れる試験(test/realcheck)の成績を出す
@@ -134,6 +136,10 @@ OLD="$DATA/lookkind/old.pdf" run - "$DATA/lookkind/new.pdf" lookkind &
 wait
 #   索引・価格表の組み方の一覧(test/index/variants.py。17通り。品番と値の組み方・値の種類・件数・ページ数を変えたもの。合格の基準)
 bash test/index/run_variants.sh "$DATA/index/variants" "$OUT/index_variants"
+#   文章の照合の組み方の一覧(test/textvar/make.py。11通りの字の書き方 × 旧版＋成果物・同じレイアウトのPDF原稿・テキストの原稿)と、
+#   差し込み印刷の組み方の一覧(test/mergevar/make.py。7通り)。どちらも合格の基準(見逃し0・余分な検出0。文章の照合は、見つけた直しの中身も合うこと)
+bash test/textvar/run.sh "$DATA/textvar" "$OUT/textvar" > "$OUT/textvar.txt" 2>&1
+bash test/mergevar/run.sh "$DATA/mergevar" "$OUT/mergevar" > "$OUT/mergevar.txt" 2>&1
 #   架空のPDFに誤りを無作為に入れる試験(成績を出す。採点は test/realcheck/evaluate.py)
 JOBS=4 bash test/realcheck/run.sh "$OUT/realcheck" 1 12 "$DATA/new.pdf" "$DATA/props/design.pdf" > "$OUT/realcheck.txt" 2>&1
 for s in 1 2 3 4 5 6 7 8; do
@@ -186,6 +192,7 @@ python3 test/look/evaluate.py test/look/gt.json "$OUT/look_old.json" | tail -n +
 python3 test/imgonly/evaluate.py "$OUT" | tail -1; python3 test/imgonly/evaluate.py "$OUT" | grep NG
 python3 test/move/evaluate.py "$OUT/move.json" | tail -1; python3 test/move/evaluate.py "$OUT/move.json" | grep NG
 python3 test/lookkind/evaluate.py test/lookkind/gt.json "$OUT/lookkind.json"
+tail -1 "$OUT/textvar.txt"; tail -1 "$OUT/mergevar.txt"
 echo "性質の試験: $(python3 test/props/check.py same "$OUT"/props/same_*.json "$OUT"/props/oldsame_*.json | sed -n 1p)"
 python3 test/props/check.py same "$OUT"/props/same_*.json "$OUT"/props/oldsame_*.json | tail -n +2
 python3 test/props/check.py unchanged "$OUT/props/unchanged_digital.json" | sed 's/^/性質の試験: /'

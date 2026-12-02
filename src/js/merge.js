@@ -254,7 +254,7 @@
     const expected = (x, P) => { const v = seen.get(ckey(x, P)); if (!v) return false; const all = [...v.all].filter(g => g !== x.g), hit = [...v.hit].filter(g => g !== x.g); return all.length >= 1 && hit.length >= 0.5 * all.length; };
     //   成果物に載る列: 値のある行のうち3割以上(1行だけの差し込みでは1行)で、値がそのまま見つかる列(共通の情報の中だけに見つかるものは数えない)
     const printed = new Set(), byCol = new Map(), colKey = x => x.g.t.sheet.name + ':' + x.f.c;
-    for (const x of res) { const k = colKey(x); if (!byCol.has(k)) byCol.set(k, { rs: new Set(), hit: new Set() }); const v = byCol.get(k); v.rs.add(x.g); if ([...x.own.values()].some(hs => hs.length)) v.hit.add(x.g); }
+    for (const x of res) { const k = colKey(x); if (!byCol.has(k)) byCol.set(k, { rs: new Set(), hit: new Set(), t: x.g.t, label: x.f.label }); const v = byCol.get(k); v.rs.add(x.g); if ([...x.own.values()].some(hs => hs.length)) v.hit.add(x.g); }
     for (const [k, v] of byCol) if (v.hit.size >= Math.max(1, 0.3 * v.rs.size)) printed.add(k);
     // 見つからない値の、成果物の値: ほかの行で同じ列の値があった行の位置の字(印のない字から、その位置の決まった字を除く)、
     //   その字がなければ(ほかの値の字に置き換わったものなど)その位置の字(共通の情報の字と決まった字を除く)、なければいちばん近い字の並び
@@ -458,7 +458,9 @@
       const got = new Set(G.filter(g => g.t === t).map(g => g.r)), rest = t.recs.filter(r => !got.has(r));
       if (rest.length && got.size >= 0.5 * t.recs.length) missing.push({ t, rows: rest });
     }
-    return { tables: T, groups: G, res, printed, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
+    //   列ごとの数え切り(結果のお知らせに出す): 値のある行の数・成果物に値が見つかった行の数・載る列とみなしたか
+    const cols = [...byCol].map(([k, v]) => ({ t: v.t, label: v.label, n: v.rs.size, hit: v.hit.size, printed: printed.has(k) }));
+    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
   };
   PC.mergeBox = boxOfJs;
 })();

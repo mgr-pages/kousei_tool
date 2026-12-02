@@ -1,0 +1,58 @@
+{
+ "seed": 1,
+ "variant": "reverse",
+ "edits": [
+  {
+   "page": 6,
+   "type": "titledrop",
+   "before": "執行役員",
+   "after": "",
+   "size": 5.5,
+   "box": [
+    125,
+    151,
+    186,
+    170
+   ]
+  },
+  {
+   "page": 7,
+   "type": "tmpl_en",
+   "before": "1-2-3 Kakuucho, Kita-ku, Kakuu Building",
+   "after": "1-2-3 Kakuucho, Kita-kt, Kakuu Building",
+   "size": 5.5,
+   "box": [
+    125,
+    554,
+    399,
+    573
+   ]
+  },
+  {
+   "page": 0,
+   "type": "title",
+   "before": "課長",
+   "after": "課中",
+   "size": 5.5,
+   "box": [
+    125,
+    151,
+    156,
+    170
+   ]
+  },
+  {
+   "page": 3,
+   "type": "roman",
+   "before": "EBIHARA",
+   "after": "EBIHERA",
+   "size": 10.6,
+   "box": [
+    350,
+    312,
+    503,
+    349
+   ]
+  }
+ ]
+}
