@@ -24,32 +24,52 @@
   // ---- 字の書かれた位置: 描画の命令(文字を書く命令と、書く位置・書体・字の大きさ・字間・語間・長体・ベースラインの上下)から、字ごとの左右の位置を求める ----
   //   ページの文字データ(pdf.js の getTextContent)には文字列ごとの位置と幅しかなく、字の位置をその幅から割り振ると、欧文の字ごとの幅の違い・
   //   字間・語間の分だけずれる。描画の命令の字の位置は、PDFに書かれた確かな位置
-  //   返り値: [{ k: 照合用の字, x0, x1, y(字の並ぶ線の高さ) }](横組みで回転していない字だけ。pt、ページの左上が原点)。ページごとに1回だけ求める
-  const GPOS = new WeakMap();
-  PC.glyphPos = async (doc, pno) => {
-    let byDoc = GPOS.get(doc); if (!byDoc) GPOS.set(doc, byDoc = new Map());
-    if (byDoc.has(pno)) return byDoc.get(pno);
-    let out = [];
+  //   描画の命令は、ページごとに1回だけ読み、次の2つを数値の並びで覚えておく(文書を閉じるまで。1字あたり 24 バイト: 100万字で約 24MB):
+  //   ・pos: 横組みで、表示の上で回転していない字(ページの /Rotate も含めて見る)の { K: 照合用の字の番号, X0, X1: 左右, Y: 字の並ぶ線の高さ }(pt、ページの左上が原点)
+  //   ・adv: 文字を書く命令のすべての字の { C: 字の番号, W: 送り幅(1000 分の1 em。直後の字送りの調整を含む) }(PC.glyphWidths が使う)
+  //   字は、ページの文字データと同じ形にそろえる(pdf.js が文字データで行う正規化 normalizeUnicode: 合字(ﬁ など)をばらした字にするなど。
+  //   ばらした字は、送りを字数で等分する)。字の送りは pdf.js の描き方と同じ(縦組みは下へ進む。q・Q では字の位置も保存・復元する)
+  const GOPS = new WeakMap();
+  const norm = u => (pdfjsLib.normalizeUnicode ? pdfjsLib.normalizeUnicode(u) : u);
+  const opGlyphs = (doc, pno) => {
+    let byDoc = GOPS.get(doc); if (!byDoc) GOPS.set(doc, byDoc = new Map());
+    if (!byDoc.has(pno)) byDoc.set(pno, readGlyphs(doc, pno));   // 同時に呼ばれても1回だけ読む
+    return byDoc.get(pno);
+  };
+  const readGlyphs = async (doc, pno) => {
+    const K = [], X0 = [], X1 = [], Y = [], C = [], W = [];
     try {
-      const page = await doc.getPage(pno + 1), vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
+      const page = await doc.getPage(pno + 1), vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS, VT = vp.transform;
       const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
-      const I = [1, 0, 0, 1, 0, 0], fontObj = id => { try { return page.commonObjs.get(id); } catch (e) { return null; } };
-      //   描画の状態(q・Q で保存・復元されるもの): 変換・書体・字の大きさ・字間・語間・長体・ベースラインの上下・行送り
-      let g = { ctm: I, fm: [0.001, 0, 0, 0.001, 0, 0], fs: 1, cs: 0, ws: 0, hs: 1, rise: 0, lead: 0, vert: false }, tm = I, tlm = I;
+      //   書体: 描画の命令を読んだ直後は、まだ解決していないことがある(ブラウザの pdf.js は、書体を読み込んでから解決する)ので、解決を待つ
+      const ids = new Set(); for (let k = 0; k < ol.fnArray.length; k++) if (ol.fnArray[k] === O.setFont) ids.add(ol.argsArray[k][0]);
+      const fonts = new Map();
+      await Promise.all([...ids].map(async id => fonts.set(id, await Promise.race([new Promise(r => page.commonObjs.get(id, r)), new Promise(r => setTimeout(() => r(null), 5000))]))));
+      const I = [1, 0, 0, 1, 0, 0];
+      //   描画の状態(q・Q で保存・復元されるもの): 変換・書体・字の大きさ・字間・語間・長体・ベースラインの上下・行送り(と、pdf.js と同じく字の位置)
+      let g = { ctm: I, fm: [0.001, 0, 0, 0.001, 0, 0], fs: 1, cs: 0, ws: 0, hs: 1, rise: 0, lead: 0, vert: false, dvm: null }, tm = I, tlm = I;
       const stack = [], move = (tx, ty) => { tlm = mul(tlm, [1, 0, 0, 1, tx, ty]); tm = tlm; };
       const show = arr => {
         for (const gl of arr || []) {
-          if (typeof gl === 'number') { const d = -gl * g.fs / 1000; tm = mul(tm, g.vert ? [1, 0, 0, 1, 0, -d] : [1, 0, 0, 1, d * g.hs, 0]); continue; }
+          if (typeof gl === 'number') {   // 字送りの調整(1000 分の1 em。正の数で横組みは左へ、縦組みは下へ)
+            tm = mul(tm, g.vert ? [1, 0, 0, 1, 0, -gl * g.fs / 1000] : [1, 0, 0, 1, -gl * g.fs / 1000 * g.hs, 0]);
+            if (W.length) W[W.length - 1] -= gl;
+            continue;
+          }
           if (!gl) continue;
-          const w = (gl.width || 0) * g.fm[0] * g.fs, sp = g.cs + (gl.isSpace ? g.ws : 0);
-          if (g.vert) { tm = mul(tm, [1, 0, 0, 1, 0, -(((gl.vmetric && gl.vmetric[0]) || 1000) * g.fm[0] * g.fs + sp)]); continue; }
-          const u = gl.unicode == null ? '' : String(gl.unicode);
-          if (u.trim()) {
-            const M = mul(g.ctm, tm), rot = Math.abs(M[1]) > 1e-3 * Math.abs(M[0]) || Math.abs(M[2]) > 1e-3 * Math.abs(M[3]) || M[0] <= 0;
+          const sp = g.cs + (gl.isSpace ? g.ws : 0), us = gl.unicode == null ? [] : [...norm(String(gl.unicode))];
+          for (const ch of us) { C.push(ch.codePointAt(0)); W.push((gl.width || 0) / us.length); }
+          if (g.vert) {   // 縦組み: 下へ進む(pdf.js と同じ: 送り = 縦の送り幅 × 字の大きさ − 字間・語間)
+            const vm = gl.vmetric || g.dvm, w = vm ? -vm[0] : gl.width || 1000;
+            tm = mul(tm, [1, 0, 0, 1, 0, -(w * g.fm[0] * g.fs - sp)]);
+            continue;
+          }
+          const w = (gl.width || 0) * g.fm[0] * g.fs;
+          if (us.some(ch => ch.trim())) {
+            const M = mul(VT, mul(g.ctm, tm)), rot = Math.abs(M[1]) > 1e-3 * Math.abs(M[0]) || Math.abs(M[2]) > 1e-3 * Math.abs(M[3]) || M[0] <= 0;
             if (!rot) {
-              const a = vp.convertToViewportPoint(M[4] + M[2] * g.rise, M[5] + M[3] * g.rise), b = vp.convertToViewportPoint(M[4] + M[2] * g.rise + M[0] * w * g.hs, M[5] + M[3] * g.rise);
-              const us = [...u], x0 = Math.min(a[0], b[0]), dx = (Math.max(a[0], b[0]) - x0) / us.length;   // 合字(fi など)は字数で等分
-              us.forEach((ch, t) => out.push({ k: PC.fold(ch), x0: x0 + t * dx, x1: x0 + (t + 1) * dx, y: a[1] }));
+              const x0 = M[4] + M[2] * g.rise, y = M[5] + M[3] * g.rise, dx = M[0] * w * g.hs / us.length;
+              us.forEach((ch, t) => { K.push(PC.fold(ch).codePointAt(0)); X0.push(x0 + t * dx); X1.push(x0 + (t + 1) * dx); Y.push(y); });
             }
           }
           tm = mul(tm, [1, 0, 0, 1, (w + sp) * g.hs, 0]);
@@ -57,13 +77,13 @@
       };
       for (let k = 0; k < ol.fnArray.length; k++) {
         const fn = ol.fnArray[k], a = ol.argsArray[k];
-        if (fn === O.save) stack.push(g);
-        else if (fn === O.restore) g = stack.pop() || g;
+        if (fn === O.save) stack.push({ g, tm, tlm });
+        else if (fn === O.restore) { const t = stack.pop(); if (t) ({ g, tm, tlm } = t); }
         else if (fn === O.transform) g = { ...g, ctm: mul(g.ctm, a) };
-        else if (fn === O.paintFormXObjectBegin) { stack.push(g); if (a && a[0]) g = { ...g, ctm: mul(g.ctm, a[0]) }; }
-        else if (fn === O.paintFormXObjectEnd) g = stack.pop() || g;
+        else if (fn === O.paintFormXObjectBegin) { stack.push({ g, tm, tlm }); if (a && a[0]) g = { ...g, ctm: mul(g.ctm, a[0]) }; }
+        else if (fn === O.paintFormXObjectEnd) { const t = stack.pop(); if (t) ({ g, tm, tlm } = t); }
         else if (fn === O.beginText) { tm = I; tlm = I; }
-        else if (fn === O.setFont) { const f = fontObj(a[0]); g = { ...g, fm: (f && f.fontMatrix) || [0.001, 0, 0, 0.001, 0, 0], fs: a[1], vert: !!(f && f.vertical) }; }
+        else if (fn === O.setFont) { const f = fonts.get(a[0]); g = { ...g, fm: (f && f.fontMatrix) || [0.001, 0, 0, 0.001, 0, 0], fs: a[1], vert: !!(f && f.vertical), dvm: (f && f.defaultVMetrics) || null }; }
         else if (fn === O.setTextMatrix) { tlm = Array.from(a); tm = tlm; }
         else if (fn === O.moveText) move(a[0], a[1]);
         else if (fn === O.setLeadingMoveText) { g = { ...g, lead: -a[1] }; move(a[0], a[1]); }
@@ -73,29 +93,32 @@
         else if (fn === O.setWordSpacing) g = { ...g, ws: a[0] };
         else if (fn === O.setHScale) g = { ...g, hs: a[0] / 100 };
         else if (fn === O.setTextRise) g = { ...g, rise: a[0] };
+        //   (pdf.js 4 は、字の位置を変えて書く命令(' と ")も showText に書き換えて渡す。書き換えない版のために残す)
         else if (fn === O.showText || fn === O.showSpacedText) show(a[0]);
         else if (fn === O.nextLineShowText) { move(0, -g.lead); show(a[0]); }
         else if (fn === O.nextLineSetSpacingShowText) { g = { ...g, ws: a[0], cs: a[1] }; move(0, -g.lead); show(a[2]); }
       }
-      page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(メモリの上限の目安を守るため)
-    } catch (e) { out = []; }
-    byDoc.set(pno, out);
-    return out;
+      page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(メモリの上限の目安を守るため。このページの描画の命令は、ここでしか読まない)
+    } catch (e) { K.length = C.length = 0; }
+    return { pos: { K: Uint32Array.from(K), X0: Float32Array.from(X0), X1: Float32Array.from(X1), Y: Float32Array.from(Y) }, adv: { C: Uint32Array.from(C), W: Float32Array.from(W) } };
   };
+  PC.glyphPos = async (doc, pno) => (await opGlyphs(doc, pno)).pos;
   //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 同じ字(照合用の字)で、字の並ぶ線の高さの差が字の大きさの半分以内、
   //   左右がその字の文字列の範囲(字の大きさの半分の余裕)にあるものを、前から順に探す(重ねて描いた文字列は、ページの文字データでは1つにして
   //   あるので、描画の命令の字のほうが多い。範囲を見ないと、重ねて描いた2回目の字を、次の文字列の同じ字に当ててしまう)。当たった字は、左右の位置を
   //   描画の命令のものにする。当たらない字は割り振りのまま
   const placeGlyphs = (chars, items, G) => {
-    if (!G || !G.length) return;
+    if (!G || !G.K.length) return;
+    const { K, X0, X1, Y } = G, n = K.length;
     let p = 0;
     for (const c of chars) {
       const it = items[c.it]; if (!it || it.vert || it.bl == null) continue;
+      const kc = c.k.codePointAt(0);
       //   (先の16字に見つからなければ 400字まで探す: 重ねて描いた文字列は、ページの文字データでは1つにしてあるため、描画の命令の字が多い)
       for (const lim of [16, 400]) {
         let hit = -1;
-        for (let t = p; t < G.length && t < p + lim; t++) if (G[t].k === c.k && Math.abs(G[t].y - it.bl) <= 0.5 * it.size && G[t].x0 >= it.box[0] - 0.5 * it.size && G[t].x1 <= it.box[2] + 0.5 * it.size) { hit = t; break; }
-        if (hit >= 0) { c.box = [G[hit].x0, c.box[1], G[hit].x1, c.box[3]]; p = hit + 1; break; }
+        for (let t = p; t < n && t < p + lim; t++) if (K[t] === kc && Math.abs(Y[t] - it.bl) <= 0.5 * it.size && X0[t] >= it.box[0] - 0.5 * it.size && X1[t] <= it.box[2] + 0.5 * it.size) { hit = t; break; }
+        if (hit >= 0) { c.box = [X0[hit], c.box[1], X1[hit], c.box[3]]; p = hit + 1; break; }
       }
     }
     //   文字列の枠の左右も、字の枠に合わせる(文字列の幅には、まとめたときに入れた空白の分などが入ることがあるため)
@@ -115,8 +138,8 @@
     for (const it of tc.items) {
       //   空白だけの文字列: 目に見える幅(字の大きさの JOIN を超えるもの)があるときだけ、語の切れ目の印にする(幅のない空白は、書き出したソフトが
       //   文字列の切れ目に置いただけのもので、字の間は空いていない。layout.js の語の決め方と同じ)
-      //   (幅は、前の字の大きさと比べる。空白の文字列そのものの字の大きさは、ごく小さくしてあることがある)
-      if (!it.str || !it.str.trim()) { const z = Math.hypot(it.transform[2], it.transform[3]) || 1, zp = items.length ? items[items.length - 1].size : z; if (it.str && it.width > 0.1 * zp) spc = true; if (it.str && (it.str.includes('\u3000') || it.width >= 0.6 * z)) wide = true; continue; }
+      //   (幅は、字の並ぶ向きの送り(縦組みの文字列は高さ)で、前の字の大きさと比べる。空白の文字列そのものの字の大きさは、ごく小さくしてあることがある)
+      if (!it.str || !it.str.trim()) { const z = Math.hypot(it.transform[2], it.transform[3]) || 1, zp = items.length ? items[items.length - 1].size : z, adv = (tc.styles[it.fontName] || {}).vertical ? it.height : it.width; if (it.str && adv > 0.1 * zp) spc = true; if (it.str && (it.str.includes('\u3000') || it.width >= 0.6 * z)) wide = true; continue; }
       const st = tc.styles[it.fontName] || {}, [a, b, c, d, e, f] = it.transform;
       const size = Math.hypot(c, d) || Math.hypot(a, b) || 1, chs = [...it.str], n = chs.length, vert = !!st.vertical;
       const asc = st.ascent ? Math.min(st.ascent, 1) : 0.88, desc = st.descent ? Math.min(-st.descent, 0.3) : 0.12;
@@ -170,9 +193,9 @@
     const bx = page.pcBoxes, vr = r => { const p = vp.convertToViewportRectangle(r); return [Math.min(p[0], p[2]), Math.min(p[1], p[3]), Math.max(p[0], p[2]), Math.max(p[1], p[3])]; };
     const trim = bx && bx.TrimBox ? vr(bx.TrimBox) : null, bleed = bx && bx.BleedBox ? vr(bx.BleedBox) : null;
     //   字の並びは、PDFの中に書かれた順がばらばらのページだけ、字の位置から読む順に並べ直す(layout.js の PC.readingOrder)
-    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items, chars });
+    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items, chars, rotate: vp.rotation });
     const map = []; let n = 0; drop.forEach((x, k) => { map[k] = x ? -1 : n++; });
-    return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })) });
+    return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })), rotate: vp.rotation });
   };
 
   // ---- 字の枠を、描画した画像の字の形(インク)に合わせる(表示の枠がずれないように) ----
@@ -253,22 +276,14 @@
   //   命令の字を順につないだ並びの中で、文字列を前から順に探し、見つかった所の幅を使う(見つからない文字列は null)。合字(fi など)の幅は字数で等分
   PC.glyphWidths = async (doc, pno, T) => {
     try {
-      const page = await doc.getPage(pno + 1), ops = await page.getOperatorList(), OPS = pdfjsLib.OPS, G = [], W = [];
-      for (let i = 0; i < ops.fnArray.length; i++) {
-        if (ops.fnArray[i] !== OPS.showText) continue;
-        for (const g of ops.argsArray[i][0] || []) {
-          if (typeof g === 'number') { if (W.length) W[W.length - 1] -= g; continue; }
-          if (!g || g.unicode == null) continue;
-          const u = [...String(g.unicode)]; if (!u.length) continue;
-          for (const ch of u) { G.push(ch); W.push((g.width || 0) / u.length); }
-        }
-      }
+      //   描画の命令の字と送り幅(字の位置を求めるときに、いっしょに読んで覚えてある。ページの文字データと同じ形にそろえた字)
+      const { C: G, W } = (await opGlyphs(doc, pno)).adv;
       const out = new Array(T.items.length).fill(null); let pos = 0;
       T.items.forEach((it, idx) => {
-        const s = [...it.s], n = s.length; if (!n) return;
+        const s = [...it.s].map(ch => ch.codePointAt(0)), n = s.length; if (!n) return;
         for (let p = pos; p + n <= G.length && p - pos <= 4000; p++) {
           let ok = true; for (let t = 0; t < n && ok; t++) ok = G[p + t] === s[t];
-          if (ok) { out[idx] = W.slice(p, p + n); pos = p + n; return; }
+          if (ok) { out[idx] = Array.from(W.subarray(p, p + n)); pos = p + n; return; }
         }
       });
       return out;
@@ -288,7 +303,8 @@
     //   (字の並びは、layout.js の PC.readingOrder で読む順にしてある(書いた順がばらばらのページだけ並べ直す)。その段落(rpara)では切らない: PC.readingOrder の行のかけらは、
     //   表の1行を書いた順に続けて書いたものを1つにする(行の中の読む順を保つため)ので、表の行どうしが「次の行」で1つの段落になる。それで切ると、
     //   行の終わりの欄と次の行の始めの欄が1つのまとまりになり、欄を単位に探すチェック(品番と価格の組など)が崩れる(価格・計算のチェックの試験で
-    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の決まりは段落と同じ))
+    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の下がる量・間・左右の余裕は
+    //   段落と同じ数。字の大きさの比と、互いにいちばん近いことは見ない))
     const out = []; let s = 0, bx = null;
     for (let k = 0; k < cs.length; k++) {
       if (k > s) {

@@ -91,7 +91,8 @@
   const overlap = (A, B, a0, a1) => { let s = 0; for (const j of A) for (const i of B) { const o = Math.min(a1(j), a1(i)) - Math.max(a0(j), a0(i)); if (o > 0) s += o; } return s; };
   PC.readingOrder = T => {
     const C = T.chars, I = T.items, n = C.length;
-    if (!n) return T;
+    //   ページを 90°・270° 回して表示するページは、字の並ぶ線の高さ(bl)が表示の上の行の位置にならないので、書いた順のまま読む
+    if (!n || (T.rotate || 0) % 180) return T;
     const itm = j => I[C[j].it] || {}, sz = j => itm(j).size || 1;
     //   行の中の字の順: 1つの文字列の中の字は書いた順(文字列は、書いた順に字の並ぶ向きへ置かれる。字詰めで前の字の枠に重ねて置いた約物も)。
     //   別の文字列の字どうしは、字の中心の位置の順(約物は字の枠の片側にだけ字があり、詰めて置くと枠の始まりの順が読む順と逆になるため)
@@ -156,22 +157,49 @@
       return c.b[2] <= a.b[2] - STEP * z && a.b[0] - c.b[2] < NEXT * z && c.b[1] < a.b[3] + z && c.b[3] > a.b[1] - z;
     };
     //   段落の「次の行」の組(互いにいちばん近いものだけ)。xs: 使うかけら
+    //   候補は、上下(縦組みは左右)の位置で並べた中の、次の行になりうる範囲だけを見る(次の行は字の大きさが SUP 倍から 1/SUP 倍なので、
+    //   上の行の字の大きさの 1/SUP 倍までの範囲。かけらの数の2乗の手間にならないように)。距離が同じなら xs の前のものを選ぶ
     const dist = (a, c) => (a.o === 'h' ? c.b[1] - a.b[1] : a.b[2] - c.b[2]) * 1000 + (a.o === 'h' ? Math.abs(c.b[0] - a.b[0]) : Math.abs(c.b[1] - a.b[1]));
+    const lower = (A, v) => { let lo = 0, hi = A.length; while (lo < hi) { const m = (lo + hi) >> 1; if (A[m] < v) lo = m + 1; else hi = m; } return lo; };
     const links = xs => {
-      const nxt = new Map(), prv = new Map();
-      for (const a of xs) { let best = null; for (const c of xs) if (c !== a && nextOf(a, c) && (!best || dist(a, c) < dist(a, best))) best = c; if (best) nxt.set(a, best); }
-      for (const [a, c] of nxt) { const cur = prv.get(c); if (!cur || dist(a, c) < dist(cur, c)) prv.set(c, a); }
+      const nxt = new Map(), prv = new Map(), at = new Map(xs.map((x, i) => [x, i]));
+      const Hs = xs.filter(x => x.o === 'h').sort((a, c) => a.b[1] - c.b[1]), Ht = Hs.map(x => x.b[1]);
+      const Vs = xs.filter(x => x.o === 'v').sort((a, c) => c.b[2] - a.b[2]), Vr = Vs.map(x => -x.b[2]);
+      const better = (a, c, best) => !best || dist(a, c) < dist(a, best) || (dist(a, c) === dist(a, best) && at.get(c) < at.get(best));
+      for (const a of xs) {
+        let best = null; const zmax = a.z / SUP;
+        if (a.o === 'h') { for (let t = lower(Ht, a.b[1] + STEP * a.z); t < Hs.length && Ht[t] < a.b[3] + NEXT * zmax; t++) { const c = Hs[t]; if (c !== a && nextOf(a, c) && better(a, c, best)) best = c; } }
+        else if (a.o === 'v') { for (let t = lower(Vr, -(a.b[2] - STEP * a.z)); t < Vs.length && -Vr[t] > a.b[0] - NEXT * zmax; t++) { const c = Vs[t]; if (c !== a && nextOf(a, c) && better(a, c, best)) best = c; } }
+        if (best) nxt.set(a, best);
+      }
+      for (const [a, c] of nxt) { const cur = prv.get(c); if (!cur || dist(a, c) < dist(cur, c) || (dist(a, c) === dist(cur, c) && at.get(a) < at.get(cur))) prv.set(c, a); }
       return { nxt, prv, pairs: [...nxt].filter(([a, c]) => prv.get(c) === a) };
     };
-    //   書いた順が使えるか: 段落の中の行の組のうち、あとの行が書いた順で前の行の3つ以内あとに書かれている割合が、でたらめな順のときの割合と1の中間以上
-    const rank = new Map(S.slice().sort((a, c) => a.first - c.first).map((s, r) => [s, r]));
-    const L0 = links(S).pairs, follow = L0.filter(([a, c]) => { const d = rank.get(c) - rank.get(a); return d > 0 && d <= 3; }).length;
-    let adj = 0, cp = 0; for (const x of S) for (let t = 1; t < x.js.length; t++) { cp++; if (Math.abs(x.js[t] - x.js[t - 1]) === 1) adj++; }
-    const chance = Math.min(1, 3 / Math.max(1, S.length - 1));
-    const ordered = (L0.length < 5 || follow >= (1 + chance) / 2 * L0.length) && (cp < 20 || adj >= 0.5 * cp);
+    //   書いた順が使えるか(2つの割合。どちらも、間に書かれた、字の大きさの違う字(ルビ・圏点・割注など。SUP 倍未満か 1/SUP 倍を超える字)は数えない):
+    //   ・段落の中の行の組のうち、あとの行が書いた順で前の行の3つ以内あとに書かれている割合(字の大きさの近いかけらで数える)が、でたらめな順のときの
+    //     割合(組ごとに 3 ÷ (字の大きさの近いかけらの数 − 1))と1の中間以上(組が5つ以上のとき)
+    //   ・行の中で左右にとなり合う字が、書いた順でもとなり合っている(間に字の大きさの近い字が書かれていない)割合が 0.5 以上(字の組が20以上のとき)
+    const near = (z, y) => y >= SUP * z && y <= z / SUP;
+    const byFirst = S.slice().sort((a, c) => a.first - c.first), rank = new Map(byFirst.map((x, r) => [x, r])), zsorted = S.map(x => x.z).sort((p, q) => p - q);
+    const nComp = z => lower(zsorted, z / SUP + 1e-9) - lower(zsorted, SUP * z - 1e-9);
+    const L0 = links(S).pairs;
+    let follow = 0, expect = 0;
+    for (const [a, c] of L0) {
+      expect += Math.min(1, 3 / Math.max(1, nComp(a.z) - 1));
+      const ra = rank.get(a), rc = rank.get(c);
+      if (rc <= ra || rc - ra > 400) continue;
+      let k = 0; for (let r = ra + 1; r < rc && k < 3; r++) if (near(a.z, byFirst[r].z)) k++;
+      if (k < 3) follow++;
+    }
+    const adjacent = (p, q) => { const lo = Math.min(p, q), hi = Math.max(p, q); if (hi - lo > 64) return false; const z = sz(p); for (let j = lo + 1; j < hi; j++) if (near(z, sz(j))) return false; return true; };
+    let adj = 0, cp = 0; for (const x of S) for (let t = 1; t < x.js.length; t++) { cp++; if (adjacent(x.js[t - 1], x.js[t])) adj++; }
+    const ordered = (L0.length < 5 || follow >= (expect + L0.length) / 2) && (cp < 20 || adj >= 0.5 * cp);
+    const ro = { follow, pairs: L0.length, adj, charPairs: cp, ordered };   // 書いた順が使えるかの数(調べるとき・知らせに使う)
+    //   書いた順が使えるページは、書いた順のまま読む(並べ直さない。行・段落も組み立てない)
+    if (ordered) return { ...T, ro };
     //   書いた順がばらばらのページ: 同じ基準線の上で、字の並ぶ向きにとなり合うかけらをつなぐ(かけらは基準線の組ごとに、並ぶ向きの順に作ってある)
     const live = S.map(() => true);
-    if (!ordered) for (let t = 1; t < S.length; t++) {
+    for (let t = 1; t < S.length; t++) {
       let a = t - 1; while (a >= 0 && !live[a]) a--;
       const A = a >= 0 ? S[a] : null, B = S[t];
       if (!A || A.o === 'r' || A.o !== B.o || A.row !== B.row) continue;
@@ -181,13 +209,16 @@
     //   間・端に置かれ、行の字と左右に重ならない)ので、行の字と左右に重なる小さな字(行の上に重ねて置いた字: ルビ・書き込みの見本など)は入れない
     //   (入れると、行の字と左右の位置で並べたときに、2つの文が1字ずつ混ざる)
     const x0 = j => C[j].box[0], x1 = j => C[j].box[2], cross = (s, m) => overlap(s.js, m.js, x0, x1) > LAYER * s.z;
+    //   (候補は、上下の位置で並べた中の、上下が重なりうる範囲だけを見る。行の枠は、入れた小さな字の分だけ広がるので、範囲に余裕をとる)
+    const HS = S.filter(x => x.o === 'h').sort((a, c) => a.b[1] - c.b[1]), HT = HS.map(x => x.b[1]), hmax = 3 * HS.reduce((m, x) => Math.max(m, x.b[3] - x.b[1]), 0);
     for (const s of S) {
       if (s.o !== 'h' || !live[s.id]) continue;
       let best = null, bo = 0;
-      for (const m of S) {
-        if (m === s || !live[m.id] || m.o !== 'h' || s.z > SUP * m.z) continue;
+      for (let t = lower(HT, s.b[1] - hmax); t < HS.length && HT[t] < s.b[3] + hmax; t++) {
+        const m = HS[t];
+        if (m === s || !live[m.id] || s.z > SUP * m.z) continue;
         const ov = Math.min(s.b[3], m.b[3]) - Math.max(s.b[1], m.b[1]);
-        if (ov < 0.3 * (s.b[3] - s.b[1]) || s.b[0] < m.b[0] - m.z || s.b[2] > m.b[2] + m.z || ov <= bo || cross(s, m)) continue;
+        if (ov < 0.3 * (s.b[3] - s.b[1]) || s.b[0] < m.b[0] - m.z || s.b[2] > m.b[2] + m.z || ov < bo || (ov === bo && best && m.id > best.id) || cross(s, m)) continue;
         bo = ov; best = m;
       }
       if (best) { best.js = lineOrder(best.js.concat(s.js), x0, x1); best.b = PC.union([best.b, s.b]); best.first = Math.min(best.first, s.first); live[s.id] = false; }
@@ -206,10 +237,8 @@
     //   並べ直した順と、字の前の空き
     const order = [], line = new Int32Array(n), para = new Int32Array(n), rowc = new Int32Array(n);
     paras.forEach((P, pi) => P.forEach(s => s.js.forEach(j => { order.push(j); line[j] = s.id; para[j] = pi; rowc[j] = s.row; })));
-    const ro = { follow, pairs: L0.length, adj, charPairs: cp, ordered };   // 書いた順が使えるかの数(調べるとき・知らせに使う)
     if (order.length !== n) return { ...T, ro };   // (念のため: 数が合わなければ並べ直さない)
-    //   書いた順が使えるページは、書いた順のまま読む(行・段落の番号だけ付ける)
-    if (ordered || order.every((j, t) => j === t)) { C.forEach((c, j) => { c.rline = line[j]; c.rpara = para[j]; }); return { ...T, ro }; }
+    if (order.every((j, t) => j === t)) { C.forEach((c, j) => { c.rline = line[j]; c.rpara = para[j]; }); return { ...T, ro }; }
     const out = order.map((j, t) => {
       const c = { ...C[j], rline: line[j], rpara: para[j] };
       const p = t ? order[t - 1] : -1;
