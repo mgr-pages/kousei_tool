@@ -13,7 +13,7 @@
 #   コメント(マーカー・付箋と返信)で指示を入れたPDF原稿は、testdata/annot2 を照合し、test/annot2/evaluate.py で採点する
 #   旧版から動かしただけの所(1か所1件の「移動した所」)は、testdata/move を照合し、test/move/evaluate.py で採点する
 #   旧版から見た目が変わった所の種類は、testdata/lookkind を照合し、test/lookkind/evaluate.py で採点する
-#   文章の照合・差し込み印刷の組み方の一覧(見た目は同じまま、PDFの中の字の書き方を変えたもの)は、testdata/textvar・testdata/mergevar を照合し、
+#   文章の照合・差し込み印刷の組み方の一覧(PDFの中の字の書き方・並べ方と、一部は組み方を変えたもの)は、testdata/textvar・testdata/mergevar を照合し、
 #   test/textvar/run.sh・test/mergevar/run.sh で採点する
 #   性質の試験(正解を決めなくても成り立つはずのこと。test/props/check.py): 同じPDFを原稿と成果物・旧版と成果物に入れたら照合の項目は0件、
 #   注釈で指示した原稿と直していない成果物では変化の項目は0件、注釈の数＝結果に指示として出た数。あわせて、架空のPDFに誤りを無作為に
