@@ -329,8 +329,14 @@
   };
 
   // ---- ページに置かれた画像の範囲(pt): 描画命令をたどり、画像が描かれる単位正方形を写す ----
+  const imageBoxes = new WeakMap();
   PC.imageBoxes = async (doc, pno) => {
-    const page = await doc.getPage(pno + 1), vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
+    const page = await doc.getPage(pno + 1);
+    if (!imageBoxes.has(page)) imageBoxes.set(page, readImageBoxes(page));
+    return imageBoxes.get(page);
+  };
+  async function readImageBoxes(page) {
+    const vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
     const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
     const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject].filter(x => x !== undefined));
     const out = [], stack = [];

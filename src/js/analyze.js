@@ -262,6 +262,26 @@
     c.width = c.height = 0;
     return { w: nw.w, h: nw.h, d };
   }
+  // 分割画像の差は、近い画素で色を平均してから見る。
+  // 小さな揺れは相殺され、同じ方向に続く色差は残る。
+  function regionColorChanged(A, B, box) {
+    const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
+    const x1 = Math.min(A.w, Math.ceil(box[2])), y1 = Math.min(A.h, Math.ceil(box[3]));
+    const step = 5;
+    const radius = 5;
+    for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
+      const left = Math.max(0, x - radius), top = Math.max(0, y - radius);
+      const right = Math.min(A.w, x + radius + 1), bottom = Math.min(A.h, y + radius + 1);
+      let r = 0, g = 0, b = 0;
+      for (let yy = top; yy < bottom; yy++) for (let xx = left; xx < right; xx++) {
+        const k = (yy * A.w + xx) * 4;
+        r += A.d[k] - B.d[k]; g += A.d[k + 1] - B.d[k + 1]; b += A.d[k + 2] - B.d[k + 2];
+      }
+      const delta = Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) / ((bottom - top) * (right - left));
+      if (delta >= 26) return true;
+    }
+    return false;
+  }
   async function annotPage(src, p, nw, nc, cb, step, nref) {
     const { doc, i } = src.page(p);
     const baseImage = await PC.renderPage(doc, i, PC.DPI, false);
@@ -305,24 +325,41 @@
     describe(merged, ot, ol, nt, nl, og, ng);
     //   文字データでも比べる(原稿も成果物もPDF): 字形のまとまり方が変わっただけの所を違いとしないように、また違う字を正しく示すように
     step('文字データを比べています', 0.6); await PC.tick();
-    const At = await PC.pageText(doc, i), Bt = await PC.pageText(nref.doc, nref.q);
+    const { At, Bt } = nref;
     const tx = At.chars.length && Bt.chars.length
       ? textDiffCore(At, Bt, nref.T, c0, ot, nt, merged, nref.crop, { annot: true }) : null;
     const shapeOnly = merged.filter(c => !c.fromText && !c.txt);
-    if (tx) {
-      // 文字データで違いを出した所や、同じ字が対応した所の字形の揺れを除く。
-      const remove = new Set(shapeOnly.filter(c => !c.look && c.textSame && !styleChange(c)));
-      for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
-    }
-    for (const c of shapeOnly) if (inPics(c.obox, oldPics) || inPics(c.nbox, newPics)) {
+    const onPhoto = c => [c.obox, c.nbox].some(b => inPics(b, oldPics) && inPics(b, newPics));
+    // 画像の分け方が違うときは、再圧縮や再描画の細かい色の揺れも調べる。
+    const rasterNoise = c => onPhoto(c) && !styleChange(c) &&
+      !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)));
+    const sameText = c => tx && c.textSame && !c.look;
+    const remove = new Set(shapeOnly.filter(c => rasterNoise(c) || (sameText(c) && !styleChange(c))));
+    for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
+    for (const c of shapeOnly) if (c.look !== 'color' && (inPics(c.obox, oldPics) || inPics(c.nbox, newPics))) {
       Object.assign(c, { before: '', after: '', show: '図版・字形の変化', diff: null, picture: true });
     }
     const layout = layoutChanges(ot, ol, nt, nl, pairs);
     const textChanges = merged.filter(c => c.fromText);
-    merged.push(...layout.filter(c => !textChanges.some(t => [c.obox, c.nbox].some(b => [t.obox, t.nbox].some(q => q && PC.gap(b, q) <= b[3] - b[1])))));
-    const im = PC.imageChanges(old, nw, ob, nb); im.forEach(imageShow);
+    const textStayed = c => {
+      if (!tx) return false;
+      let found = false;
+      for (const [i, j] of tx.links) {
+        const a = PC.mapBox(M, At.chars[i].box.map(v => v * PC.S));
+        const b = Bt.chars[j].box.map((v, k) => (v - c0[k % 2]) * PC.S);
+        const h = a[3] - a[1];
+        if (PC.gap(c.obox, a) > h && PC.gap(c.nbox, b) > h) continue;
+        found = true;
+        if (a.some((v, k) => Math.abs(v - b[k]) > 0.2 * h)) return false;
+      }
+      return found;
+    };
+    merged.push(...layout.filter(c => !textStayed(c) && !textChanges.some(t => [c.obox, c.nbox].some(b => [t.obox, t.nbox].some(q => q && PC.gap(b, q) <= b[3] - b[1])))));
     // 少しの色差と、ふちの2画素の揺れは字形・図版の変化に数えない。
-    const pd = PC.pixelDiff(old, nw, 24, 2);
+    const pd = PC.pixelDiff(old, nw, 24, 2, false);
+    const images = ob.filter(b => b.kind === 'image' && pd.has(b.box) && !rasterNoise({ obox: b.box }));
+    const im = images.length ? PC.imageChanges(old, nw, images, nb) : [];
+    im.forEach(imageShow);
     const styles = merged.filter(c => !c.fromText && styleChange(c));
     dropUnchanged(pd, merged, im);
     for (const c of styles) if (!merged.includes(c)) merged.push(c);
@@ -1651,7 +1688,9 @@
     let total = 0, changed = 0;
     for (let q = 0; q < newDoc.numPages; q++) {
       if (P.some(d => d.q === q && VIS.has(d.kind) && !d.crop)) continue;   // ページ全体を見た目で比べてある(探さない)
-      const B = JP[q] ? JP[q].B : await PC.pageText(newDoc, q), S = await PC.vectorSpots(newDoc, q, B);
+      const B = JP[q] ? JP[q].B : await PC.pageText(newDoc, q);
+      if (P.some(d => d.q === q && fullTrimCrop(d, PC.trimOf(B)))) continue;
+      const S = await PC.vectorSpots(newDoc, q, B);
       if (!S.length) continue;
       step(q / newDoc.numPages);
       const ds = P.filter(d => d.q === q && d.kind !== 'none'), op = OLD ? OLD.pairs.findIndex(x => x.q === q && x.same && exactT(x.T)) : -1;
@@ -1675,6 +1714,13 @@
       }
     }
     return { total, changed };
+  }
+
+  // 仕上がり全体を切り出して比べたページでは、枠の外に別の結果ページを足さない。
+  function fullTrimCrop(d, trim) {
+    if (!trim || d.kind !== 'annot' || !d.crop) return false;
+    const [x0, y0, x1, y1] = d.crop, m = 1 / PC.S;
+    return x0 <= trim[0] + m && y0 <= trim[1] + m && x1 >= trim[2] - m && y1 >= trim[3] - m;
   }
 
   // 旧版から変わった所のうち、どの原稿も当たらない部分のもの(指示にない変更)を、結果のページに付ける
@@ -1802,6 +1848,7 @@
         }
       }
       for (const x of items) {
+        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outside(d.crop, x.nbox))) continue;
         let d = ds.find(d => !d.crop) || ds.find(d => d.crop && PC.center(x.nbox)[0] >= d.crop[0] && PC.center(x.nbox)[0] <= d.crop[2]) || P.find(e => e.kind === 'newonly' && e.q === q);
         if (!d) {
           const img = await PC.renderPage(newDoc, q, PC.DPI, false);
@@ -2627,6 +2674,7 @@
       if (!maps.length) continue;
       const ds = P.filter(d => d.q === q && d.kind !== 'none');
       //   原稿を見た目で比べた範囲(pt)。そこは原稿との比べ合わせで出ている
+      if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)))) continue;
       const vis = ds.filter(d => VIS.has(d.kind)).map(d => d.crop || [0, 0, 1e9, 1e9]);
       //   説明に使う枠(pt): 旧版から変わった字(置き換わった・旧版にない・書き方の違い)、消えた字(旧版の位置を写したもの)、位置が動いた同じ字、
       //   図形の文字で旧版から見た目が変わった所(shapeSpots で出たもの)
@@ -2838,7 +2886,7 @@
   //   成果物にだけある注釈 → 成果物の書き込み(W)、旧版にだけある注釈 → 旧版の注釈(K。原稿があるときは原稿の指示と重なりうるので、知らせだけ)
   //   返り値: 成果物にだけある数(nw)・旧版にだけある数(old)・成果物に当たるページのない旧版のページの注釈の数(lost)、注釈を描いて表示するページ(showOld・showNew)
   const ANN = { Text: '付箋', FreeText: 'テキストボックス', Line: '線', Square: '四角', Circle: '円', Polygon: '多角形', PolyLine: '折れ線', Highlight: 'マーカー', Underline: '下線', Squiggly: '波線', StrikeOut: '取り消し線', Stamp: 'スタンプ', Caret: '挿入', Ink: '手書き', FileAttachment: '添付ファイル', Sound: '音声', Redact: '墨消し' };
-  async function oldAnnots(P, OLD, newDoc, oldDoc, NQ, marks) {
+  async function oldAnnots(P, OLD, newDoc, oldDoc, NQ, JP, marks) {
     const k = PC.S, norm = s => (s || '').replace(/\s+/g, ''), r = { nw: 0, old: 0, lost: 0, showOld: new Set(), showNew: new Set() };
     const AO = [], AN = [];
     for (let p = 0; p < oldDoc.numPages; p++) AO.push(await PC.annotations(oldDoc, p));
@@ -2873,7 +2921,9 @@
     //   枠(200dpi の画素): 線の注釈など細いものも見えるように、縦・横とも12画素(約4pt)以上にする
     const fat = b => { const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = Math.max(12, b[2] - b[0]), h = Math.max(12, b[3] - b[1]); return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]; };
     const put = async (q, box, x) => {
-      const d = await pageFor(q, PC.center(box).map(v => v / k)), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
+      const pt = box.map(v => v / k), trim = PC.trimOf(JP[q].B);
+      if (trim && PC.outside(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outside(d.crop, pt))) return;
+      const d = await pageFor(q, PC.center(pt)), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
       (d.anns || (d.anns = [])).push({ ...x, nbox: fat([box[0] - o0[0] * k, box[1] - o0[1] * k, box[2] - o0[0] * k, box[3] - o0[1] * k]), o0 });
     };
     for (let q = 0; q < AN.length; q++) for (let j = 0; j < AN[q].length; j++) {
@@ -2997,6 +3047,40 @@
     if (!candidates.length) return null;
     const { i, j } = candidates.sort((a, b) => a.score - b.score)[0];
     const start = tgt.place && !tgt.beforePlace ? j : i, end = tgt.place ? start : j;
+    // 行頭では左の対応がない。行を先頭から比べ、後ろに残る同じ字と区別する。
+    const lineOf = (page, k, box) => {
+      const cs = page.chars, g = page.items[cs[k].it], axis = g.vert ? 1 : 0;
+      const same = (p, q) => {
+        const r = box(cs[p].box), t = box(cs[q].box);
+        return Math.abs(PC.center(r)[1 - axis] - PC.center(t)[1 - axis]) <= 0.5 * g.size * PC.S &&
+          t[axis] >= r[axis] - 0.25 * g.size * PC.S && PC.gap(r, t) <= g.size * PC.S;
+      };
+      let lo = k, hi = k + 1;
+      while (lo > 0 && same(lo - 1, lo)) lo--;
+      while (hi < cs.length && same(hi - 1, hi)) hi++;
+      return [lo, hi];
+    };
+    if (!want && !tgt.place && end > start) {
+      const [lo, hi] = lineOf(At, start, boxOf);
+      const prodBox = b => b.map((v, k) => PC.S * (v - c0[k % 2]));
+      let at = end;
+      while (at < hi && !links.has(at)) at++;
+      const ref = links.get(at);
+      if (at < hi && near(prodBox(B[ref].box), boxOf(A[at].box))) {
+        const [p, q] = lineOf(Bt, ref, prodBox);
+        const str = cs => key(cs.map(c => c.c).join(''));
+        const got = str(B.slice(p, q)), expected = str([...A.slice(lo, start), ...A.slice(end, hi)]);
+        if (got === expected) return show('');
+        const original = str(A.slice(lo, hi));
+        if (got === original) return show(needle);
+        const edits = (a, b) => {
+          const ops = PC.opcodes([...a], [...b]);
+          return ops.reduce((sum, [op, i0, i1, j0, j1]) => sum + (op === 'equal' ? 0 : i1 - i0 + j1 - j0), 0);
+        };
+        const was = edits(original, got), now = edits(expected, got);
+        if (now < was && now < 0.25 * [...original].length) return show('');
+      }
+    }
     const left = links.get(start - 1), right = links.get(end);
     const sourceBox = union([boxOf(A[i].box), boxOf(A[j - 1].box)]);
     const leftNear = left != null && near(boxOf(A[start - 1].box), sourceBox);
@@ -3384,6 +3468,7 @@
     const pairs = npages ? await PC.pairPages(src, newDoc, (s, f) => G.at('pair', s, f)) : [];   // 原稿がなければ、成果物だけをチェックする
     if (npages) plan(pairs);
     // 成果物のページの描画・文字データ・書き込みは、内容で照合するページのために1回だけ作る
+    const annotText = new Map();
     const NQ = new Map();
     const newPage = async q => {
       if (NQ.has(q)) return NQ.get(q);
@@ -3450,19 +3535,21 @@
         if (same && (await PC.annotations(it0.doc, it0.i)).length) kind = 'annot';
       }
       let nw = await PC.renderPage(newDoc, pr.q, PC.DPI, false), nc = await PC.textCharsSnapped(newDoc, pr.q, nw);
-      let crop = pr.crop, drawT = pr.T, textT = pr.T;
+      let crop = pr.crop, drawT = pr.T, textT = pr.T, At, Bt;
       if (kind === 'annot') {
         const pg = await it0.doc.getPage(it0.i + 1), vp = pg.getViewport({ scale: PC.S });
         const [a, b, tx, ty, d] = pxM(pr.T);
         const w = Math.ceil(vp.width - 1e-3), h = Math.ceil(vp.height - 1e-3);
-        const B = await PC.pageText(newDoc, pr.q), A = await PC.pageText(it0.doc, it0.i);
-        const trim = PC.trimOf(B), srcTrim = PC.trimOf(A);
+        Bt = annotText.get(pr.q) || NQ.get(pr.q)?.B || await PC.pageText(newDoc, pr.q);
+        annotText.set(pr.q, Bt);
+        At = await PC.pageText(it0.doc, it0.i);
+        const trim = PC.trimOf(Bt), srcTrim = PC.trimOf(At);
         const sameFrame = w === nw.w && h === nw.h && (!srcTrim && !trim || srcTrim && trim && srcTrim.every((v, k) => Math.abs(v - trim[k]) <= 1 / PC.S));
         const t = trim && trim.map(v => v * PC.S);
         const edge = PC.mapBox(pxM(pr.T), [0, 0, vp.width, vp.height]);
         // 大きさが同じ仕上がり枠にほぼ重なるときは、その枠を使う。
         const trimFits = t && Math.abs(t[2] - t[0] - vp.width) <= 1 && Math.abs(t[3] - t[1] - vp.height) <= 1 &&
-          t.every((v, k) => Math.abs(v - edge[k]) <= 4);
+          t.every((v, k) => Math.abs(v - edge[k]) <= Math.max(4, 0.005 * Math.min(vp.width, vp.height)));
         // ページの端まで2画素以内の伸びなら、平行移動として成果物を切り出す。
         // 用紙と仕上がりが同じなら、段落の送りをページ全体のずれにしない。
         if (sameFrame) { drawT = textT = [1, 0, 0, 0, 1]; crop = null; }
@@ -3470,6 +3557,7 @@
           const x = Math.round(trimFits ? t[0] : tx), y = Math.round(trimFits ? t[1] : ty);
           if (x >= 0 && y >= 0 && x + w <= nw.w && y + h <= nw.h) {
             drawT = [1, 0, x / PC.S, y / PC.S, 1];
+            if (trimFits) textT = [1, 0, trim[0], trim[1], 1];
             crop = x || y || w !== nw.w || h !== nw.h ? [x, y, x + w, y + h].map(v => v / PC.S) : null;
           }
         }
@@ -3488,7 +3576,7 @@
         d3.thumbs = { left: await toThumb(d3.left), right: await toThumb(d3.right) }; d3.left = d3.right = null;
         put(d3); continue;
       }
-      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same);
+      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT, At, Bt }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same);
       if (d.kind === 'scan' && d.matched < 40) warn.push(`${p + 1}ページ目は、原稿と成果物の位置がうまく合いません（ページの向きを確かめてください）`);
       step('表示用の画像を作成', 0.96); await PC.tick();
       d.q = pr.q; d.crop = crop; d.extra = [];
@@ -3504,7 +3592,7 @@
     }
     // 成果物の全ページの文字データ(商品ごとの照合・成果物だけで見るチェックに使う)
     const JP = [];
-    for (let q = 0; q < newDoc.numPages; q++) JP.push({ q, B: NQ.has(q) ? NQ.get(q).B : await PC.pageText(newDoc, q) });
+    for (let q = 0; q < newDoc.numPages; q++) JP.push({ q, B: NQ.has(q) ? NQ.get(q).B : annotText.get(q) || await PC.pageText(newDoc, q) });
     G.at('old', '表の商品ごとの照合'); await PC.tick();
     await mergePages(P, src, JP, newDoc, NQ, warn);
     await recordPages(P, src, JP, newDoc, NQ, warn);
@@ -3523,7 +3611,7 @@
     if (OLD) { G.at('looks', '旧版から見た目が変わった所を調べています'); await PC.tick(); await oldLooks(P, OLD, newDoc, opts.oldDoc, f => G.at('looks', '旧版から見た目が変わった所を調べています', f), relax); }
     //   旧版と成果物の注釈(コメント・図形などの書き込み)の違い
     if (OLD) await relax();
-    const AR = OLD ? await oldAnnots(P, OLD, newDoc, opts.oldDoc, NQ, npages > 0) : null;
+    const AR = OLD ? await oldAnnots(P, OLD, newDoc, opts.oldDoc, NQ, JP, npages > 0) : null;
     if (OLD) await relax();
     if (AR && AR.nw) warn.push(`成果物のPDFに、旧版にない注釈（コメント・図形などの書き込み）が ${AR.nw}件あります（一覧の「指示・書き込みの確認」の中）。校正の赤字なら、このPDFを「原稿」の欄に入れて、直した成果物と比べると、指示どおりに直っているかを確かめられます`);
     if (AR && AR.old) warn.push(npages ? `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（原稿の欄の指示と同じものなら問題ありません。別のものなら、旧版を原稿の欄にも入れて確かめてください）`
@@ -3568,27 +3656,12 @@
       return d;
     };
     for (const x of JF) {
+      const trim = PC.trimOf(JP[x.q].B);
+      const cropped = P.find(d => d.q === x.q && fullTrimCrop(d, trim));
+      if (cropped && trim && PC.outside(trim, x.box) && PC.outside(cropped.crop, x.box)) continue;
       const d = await findingPage(x.q, x.box);
       const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
       (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
-    }
-
-    // 原稿が仕上がりまでのとき、切り出しの外にある成果物のページ情報は全ページの画像で示す。
-    for (const { q, B } of JP) {
-      const trim = PC.trimOf(B);
-      if (!trim) continue;
-      const d = P.find(d => d.q === q && d.kind === 'annot' && d.crop && d.crop.every((v, k) => Math.abs(v - trim[k]) <= 1 / PC.S));
-      if (!d) continue;
-      const info = new Map();
-      for (const c of B.chars) if (PC.outside(d.crop, c.box) && PC.outside(trim, c.box)) {
-        if (!info.has(c.it)) info.set(c.it, []);
-        info.get(c.it).push(c);
-      }
-      for (const cs of info.values()) {
-        const box = union(cs.map(c => c.box)), d0 = await findingPage(q, box);
-        const o = d0.crop || [0, 0], b = box.map((v, k) => (v - o[k % 2]) * PC.S), show = cs.map(c => c.c).join('');
-        d0.ch.push({ kind: 'text', tag: 'insert', oi: [0, 0], nj: [0, 0], obox: b, nbox: b, before: '', after: show, show, pageInfo: true });
-      }
     }
 
     if (window.__pcDebug) PC._last = P;   // 自動テストでの調査用
@@ -3846,7 +3919,6 @@
         if (c.tag === 'layout') f.kind = 'layout';
         if (c.kind !== 'text') f.kind = 'image';
         if (c.look === 'color') f.color = true;
-        if (c.pageInfo) Object.assign(f, { newOnly: true, onNew: true });
         if (d.kind === 'scan') f.scan = true;
       }
       const done = new Set(d.an.filter(a => a.hit.length).map(a => a.stroke)), f0 = F.length;

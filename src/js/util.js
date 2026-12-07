@@ -110,7 +110,7 @@ PC.morph = (m, w, h, op, kw, kh) => {
 //   tol: どれかの色の差がこれを超えたら「違う」(目に見えない程度の差は違いとしない)
 //   返り値: null(大きさが違う)。{ m: 違う画素=1, count: その数, same: 違う画素のまわり2画素を除いた「確かに同じ」画素=1,
 //           has(box, margin): 枠(margin 画素広げる)の中に違う画素があるか }
-PC.pixelDiff = (a, b, tol = 8, radius = 0) => {
+PC.pixelDiff = (a, b, tol = 8, radius = 0, wantSame = true) => {
   if (!a || !b || a.w !== b.w || a.h !== b.h) return null;
   const w = a.w, h = a.h, n = w * h, m = new Uint8Array(n), da = a.d, db = b.d;
   // ふちの揺れを許すときは、相手の近傍の色の範囲も見る。
@@ -144,8 +144,8 @@ PC.pixelDiff = (a, b, tol = 8, radius = 0) => {
     return sum[y1 * W1 + x1] - sum[y0 * W1 + x1] - sum[y1 * W1 + x0] + sum[y0 * W1 + x0] > 0;
   };
   let same = null;
-  if (count) { const near = PC.morph(m, w, h, 'dilate', 5, 5); same = new Uint8Array(n); for (let i = 0; i < n; i++) same[i] = near[i] ? 0 : 1; }
-  else same = new Uint8Array(n).fill(1);
+  if (wantSame && count) { const near = PC.morph(m, w, h, 'dilate', 5, 5); same = new Uint8Array(n); for (let i = 0; i < n; i++) same[i] = near[i] ? 0 : 1; }
+  else if (wantSame) same = new Uint8Array(n).fill(1);
   return { m, w, h, count, same, has };
 };
 

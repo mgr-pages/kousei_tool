@@ -1,10 +1,11 @@
 # 架空の観察会の案内に、PDFの注釈で直しを入れる。
+from io import BytesIO
 import json
 import sys
 from pathlib import Path
 
 import pymupdf as pdf
-from PIL import Image
+from PIL import Image, ImageDraw
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -20,6 +21,7 @@ lines = [
     ('持ち物は手帳です。', '持ち物は画板です。', '手帳', '「手帳」→「画板」に訂正', 'highlight', 'ok', 16),
     ('記録を残す。', '記録をあとで読み返し残す。', 'を', '（「を」のあとに）「あとで、読み返し」入レ（続けて）', 'caret', 'ng', 16),
     ('目印は青色です。', '目印は銀色です。', '青色', '「青色」→「銀色」に訂正', 'freetext', 'ok', 16),
+    ('、星を見て、記録します。', '星を見て、記録します。', '、', '「、」を削除', 'square', 'ok', 16),
     ('入口は坂の上。', '入口は橋の先。', '坂の上', '「坂の上」→「橋の先」に訂正', 'text', 'ok', 16),
 ]
 
@@ -28,7 +30,7 @@ def baseline(i):
     return 80 + (i - (i >= 2)) * 46
 
 
-def draw(path, product, bleed, tiled):
+def draw(path, product, bleed, tiled, control=False):
     x, top = bleed
     y = 18 if top else 0
     c = canvas.Canvas(str(path), pagesize=(W + x + y, H + top + y))
@@ -39,8 +41,10 @@ def draw(path, product, bleed, tiled):
         c.drawString(x, H + y + 20, '仕上り寸法　観察会　試刷り')
         for xx in (x, x + W):
             for yy in (y, y + H):
-                c.line(xx - 14, yy, xx - 3, yy)
-                c.line(xx, yy - 14, xx, yy - 3)
+                dx = -1 if xx == x else 1
+                dy = -1 if yy == y else 1
+                c.line(xx + dx * 14, yy, xx + dx * 3, yy)
+                c.line(xx, yy + dy * 14, xx, yy + dy * 3)
     c.translate(x, y)
     c.setFont('G', 24)
     c.drawString(32, H - 38, '月あかり観察会の案内')
@@ -48,16 +52,32 @@ def draw(path, product, bleed, tiled):
         if i == 2:
             continue
         c.setFont('G', size)
-        c.drawString(32, H - baseline(i), new if product else old)
-    pic = Image.new('RGB', (240, 120))
-    pic.putdata([(90 + (x * 3 + y) % 130, 100 + (x + 2*y) % 110, 145 + y % 75)
-                 for y in range(120) for x in range(240)])
-    if tiled:
-        for start in (0, 120):
-            tile = pic.crop((start, 0, start + 120, 120)).point(lambda v: min(255, v + 5))
-            c.drawImage(ImageReader(tile), 32 + start, 26, 120, 120)
+        c.drawString(32, H - baseline(i), new if product and not (control and old.startswith('、')) else old)
+    pic = Image.new('RGB', (460, 160))
+    pic.putdata([(25, 35, 50) if (x + y) % 31 < 5 else
+                 (105 + (x * 3 + y) % 135, 115 + (x + 2*y) % 120, 125 + y % 125)
+                 for y in range(pic.height) for x in range(pic.width)])
+    if product and control:
+        ImageDraw.Draw(pic).rectangle((255, 55, 320, 105), fill=(180, 25, 33))
+    left, bottom, width, height = 32, 25, 253, 122
+    if tiled and not product:
+        # 同じ絵を細かく分け、タイルごとに再圧縮する。
+        for row in range(16):
+            for col in range(23):
+                tile = pic.crop((col * 20, row * 10, (col + 1) * 20, (row + 1) * 10))
+                tile = tile.resize((30, 15), Image.Resampling.BICUBIC)
+                stream = BytesIO()
+                tile.save(stream, format='JPEG', quality=42)
+                c.drawImage(ImageReader(stream), left + col * width / 23,
+                            bottom + (15 - row) * height / 16, width / 23, height / 16)
     else:
-        c.drawImage(ImageReader(pic), 32, 26, 240, 120)
+        c.drawImage(ImageReader(pic), left, bottom, width, height)
+    # 写真に重なる小さい注と、改行位置が同じ本文。
+    c.setFont('G', 7)
+    c.drawString(left + 14, bottom + 25, '※星の位置は目安です。')
+    c.setFont('G', 12)
+    c.drawString(300, 143, '夜空を見上げます。')
+    c.drawString(300, 126, '見えた星を記録します。')
     for i in range(9):
         for j in range(9):
             if (i * 3 + j * (5 if product else 2)) % 7 < 3:
@@ -66,7 +86,7 @@ def draw(path, product, bleed, tiled):
     c.save()
 
 
-def annotate(source, dest):
+def annotate(source, dest, control=False):
     truth = []
     with pdf.open(source) as doc:
         page = doc[0]
@@ -97,6 +117,8 @@ def annotate(source, dest):
             item = dict(note=note, status=status, box=list(box))
             if status == 'ng':
                 item.update(want='あとで、読み返し', found='あとで読み返し')
+            if control and old.startswith('、'):
+                item.update(status='ng', want='', found='、')
             truth.append(item)
         box = pdf.Rect(325, H - 96, 380, H - 39)
         note = 'QRコードを「https://example.invalid/moon」に差し替え'
@@ -111,13 +133,19 @@ def annotate(source, dest):
 
 def main(out):
     for name, bleed, tiled in [('same', (0, 0), False), ('trim', (61, 74), False),
-                               ('tiles', (61, 74), True)]:
+                               ('tiles', (61, 74), True), ('control', (61, 74), True)]:
         d = out / name
         d.mkdir(parents=True, exist_ok=True)
         draw(d / 'base.pdf', False, (0, 0), tiled)
-        draw(d / 'seika.pdf', True, bleed, False)
-        notes = annotate(d / 'base.pdf', d / 'genko.pdf')
-        (d / 'truth.json').write_text(json.dumps(dict(notes=notes, offset=bleed, size=(W, H)), ensure_ascii=False, indent=2))
+        control = name == 'control'
+        draw(d / 'seika.pdf', True, bleed, tiled, control)
+        notes = annotate(d / 'base.pdf', d / 'genko.pdf', control)
+        expected = dict(notes=notes, offset=bleed, size=(W, H))
+        if control:
+            # 変更した写真の範囲を原稿の座標で採点する。
+            expected['extra_image'] = [32 + 255 * 253 / 460, H - 25 - 105 * 122 / 160,
+                                       32 + 321 * 253 / 460, H - 25 - 55 * 122 / 160]
+        (d / 'truth.json').write_text(json.dumps(expected, ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':
