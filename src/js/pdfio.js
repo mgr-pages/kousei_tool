@@ -208,8 +208,14 @@
         for (let j = 0; j + 1 < points.length; j += 2) path.push(vp.convertToViewportPoint(points[j], points[j + 1]));
         return path;
       });
+      const array = v => v ? Array.from(v) : null, border = a.borderStyle;
+      const style = {
+        color: array(a.color), fill: array(a.interiorColor || a.backgroundColor), opacity: a.opacity ?? null,
+        rotation: a.rotation ?? null, endings: array(a.lineEndings), width: border?.width ?? null,
+        border: border?.style ?? null, dash: array(border?.dashArray),
+      };
       //   id・irt: 返信(In Reply To)のつながり。返信は、返信先のコメントにつなげて読む
-      return { type: a.subtype, box: px(a.rect), quads, paths, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
+      return { type: a.subtype, box: px(a.rect), quads, paths, style, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
     });
   };
 

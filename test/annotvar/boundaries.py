@@ -36,3 +36,11 @@ for mode in ('overlap', 'apart', 'plain'):
         a = p.add_text_annot((29, 72) if mode == 'overlap' else (315, 165), 'Independent instruction: add one footer')
         a.update()
     d.save(out / f'sticky-{mode}.pdf')
+
+for mode in ('original', 'same', 'color', 'size'):
+    d, p = page()
+    box = pdf.Rect(18, 130, 110, 168) if mode == 'size' else pdf.Rect(28, 140, 100, 158)
+    a = p.add_rect_annot(box)
+    a.set_colors(stroke=(0, 0, 1) if mode == 'color' else (1, 0, 0))
+    a.update()
+    d.save(out / f'square-{mode}.pdf')

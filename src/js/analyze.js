@@ -2939,13 +2939,34 @@
   //   返り値: 成果物にだけある数(nw)・旧版にだけある数(old)・成果物に当たるページのない旧版のページの注釈の数(lost)、注釈を描いて表示するページ(showOld・showNew)
   const ANN = { Text: '付箋', FreeText: 'テキストボックス', Line: '線', Square: '四角', Circle: '円', Polygon: '多角形', PolyLine: '折れ線', Highlight: 'マーカー', Underline: '下線', Squiggly: '波線', StrikeOut: '取り消し線', Stamp: 'スタンプ', Caret: '挿入', Ink: '手書き', FileAttachment: '添付ファイル', Sound: '音声', Redact: '墨消し' };
   async function oldAnnots(P, OLD, newDoc, oldDoc, NQ, JP, marks) {
-    const k = PC.S, norm = s => (s || '').replace(/\s+/g, ''), r = { nw: 0, old: 0, lost: 0, showOld: new Set(), showNew: new Set() };
+    const k = PC.S, norm = s => (s || '').trim().replace(/\r\n?/g, '\n');
+    const r = { nw: 0, old: 0, lost: 0, changed: 0, showOld: new Set(), showNew: new Set() };
+    // PDF書き出しの座標の丸めを許し、200dpiの1画素未満のずれだけを同じとみなす。
+    const pt = 0.25;
+    const close = (a, b, diff) => a === b || !!a && !!b && a.length === b.length && a.every((v, i) => diff(v, b[i]));
+    const near = (a, b) => Math.abs(a - b) <= pt * k;
+    const same = (a, b) => a === b;
+    const map = (T, box) => PC.mapBox(T, box.map(v => v / k)).map(v => v * k);
+    const differences = (a, b, T, mb) => {
+      const names = [];
+      if (!close(mb, b.box, near) || !close(a.quads, b.quads, (q, r) => close(map(T, q), r, near))
+        || !close(a.paths, b.paths, (p, q) => close(p, q, (x, y) => close(PC.applyT(T, x[0] / k, x[1] / k).map(v => v * k), y, near)))) names.push('形・位置');
+      const A = a.style, B = b.style;
+      if (!close(A.color, B.color, same) || !close(A.fill, B.fill, same)) names.push('色');
+      if (A.width !== B.width && (A.width == null || B.width == null || Math.abs(A.width - B.width) > pt)
+        || A.border !== B.border || !close(A.dash, B.dash, (x, y) => Math.abs(x - y) <= pt)
+        || !close(A.endings, B.endings, same)) names.push('線');
+      // 8bitに丸めたときの差1段だけは許す。
+      if (Math.abs((A.opacity ?? 1) - (B.opacity ?? 1)) > 1 / 255) names.push('透明度');
+      if (A.rotation !== B.rotation) names.push('向き');
+      return names;
+    };
     const AO = [], AN = [];
     for (let p = 0; p < oldDoc.numPages; p++) AO.push(await PC.annotations(oldDoc, p));
     for (let q = 0; q < newDoc.numPages; q++) AN.push(await PC.annotations(newDoc, q));
     if (!AO.some(a => a.length) && !AN.some(a => a.length)) return r;
     //   旧版の注釈を、旧版のページが当たる成果物のページの、同じ注釈(写した位置にいちばん近いもの)に当てる
-    const usedN = AN.map(a => new Uint8Array(a.length)), oldOnly = [];
+    const usedN = AN.map(a => new Uint8Array(a.length)), oldOnly = [], changed = [];
     for (let p = 0; p < AO.length; p++) {
       const pr = OLD.pairs[p], T = pr && pr.q >= 0 ? pr.Tr || pr.T : null;
       for (const a of AO[p]) {
@@ -2957,7 +2978,11 @@
           const [bx, by] = PC.center(b.box), dd = Math.hypot(bx - mx, by - my);
           if (dd <= tol && dd < bd) { bd = dd; best = j; }
         });
-        if (best >= 0) usedN[pr.q][best] = 1; else oldOnly.push({ p, q: pr.q, a, mb, T });
+        if (best >= 0) {
+          usedN[pr.q][best] = 1;
+          const b = AN[pr.q][best], names = differences(a, b, T, mb);
+          if (names.length) changed.push({ p, q: pr.q, a, b, T, names });
+        } else oldOnly.push({ p, q: pr.q, a, mb, T });
       }
     }
     //   項目を付ける結果のページ(その成果物のページを表示しているページ。なければ「成果物だけ」のページを足す)
@@ -2988,6 +3013,10 @@
       r.old++; r.showOld.add(x.p); r.showNew.add(x.q);
       if (marks) continue;   // 原稿があるときは、原稿の指示と同じ注釈のことがあるので、項目にせず知らせだけにする
       await put(x.q, x.mb, { cat: 'K', type: x.a.type, reply: !!x.a.irt, text: x.a.text, old: { p: x.p, box: fat(x.a.box), T: x.T } });
+    }
+    for (const x of changed) {
+      await put(x.q, x.b.box, { cat: 'W', type: x.b.type, reply: !!x.b.irt, text: x.b.text, changes: x.names, old: { p: x.p, box: fat(x.a.box), T: x.T } });
+      r.changed++; r.showOld.add(x.p); r.showNew.add(x.q);
     }
     //   注釈を描いて表示する成果物のページに当たる旧版のページも、注釈を描いて表示する(パタパタ表示で、同じ注釈がちらつかないように)
     for (const q of r.showNew) for (const m of (OLD.byQ.get(q) || { maps: [] }).maps) r.showOld.add(m.p);
@@ -3692,6 +3721,7 @@
     const AR = OLD ? await oldAnnots(P, OLD, newDoc, opts.oldDoc, NQ, JP, npages > 0) : null;
     if (OLD) await relax();
     if (AR && AR.nw) warn.push(`成果物のPDFに、旧版にない注釈（コメント・図形などの書き込み）が ${AR.nw}件あります（一覧の「指示・書き込みの確認」の中）。校正の赤字なら、このPDFを「原稿」の欄に入れて、直した成果物と比べると、指示どおりに直っているかを確かめられます`);
+    if (AR && AR.changed) warn.push(`旧版から形・色などが変わった注釈が${AR.changed}件あります（一覧の「指示・書き込みの確認」の中）`);
     if (AR && AR.old) warn.push(npages ? `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（原稿の欄の指示と同じものなら問題ありません。別のものなら、旧版を原稿の欄にも入れて確かめてください）`
       : `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（一覧の「指示・書き込みの確認」の中）。旧版に書き込んだ赤字の指示なら、旧版を「原稿」の欄に入れると、指示どおりに直っているかを確かめられます`);
     if (AR && AR.lost) warn.push(`旧版の注釈 ${AR.lost}件は、そのページが成果物のどのページに当たるか分からないため、比べていません`);
@@ -3934,7 +3964,7 @@
         if (x.replaced) Object.assign(f, { replaced: true, moreNboxes: x.more || [] });
       }
       for (const x of d.anns || []) {   // 旧版と成果物の注釈の違い(成果物にだけある注釈 → W、旧版にだけある注釈 → K)。how に注釈の種類、show にコメントの文字
-        const f = add(p + 1, x.cat, x.nbox, x.text || '', `注釈（${ANN[x.type] || x.type}${x.reply ? '・返信' : ''}）`, '', '', x.nbox);
+        const f = add(p + 1, x.cat, x.nbox, x.text || '', `注釈（${ANN[x.type] || x.type}${x.reply ? '・返信' : ''}）${x.changes ? 'の変更（' + x.changes.join('・') + '）' : ''}`, '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'annot', pnboxes: [x.nbox] });
         if (x.old) f.old = { p: x.old.p, box: x.old.box, M: pxM(x.old.T, x.o0) };
       }

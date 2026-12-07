@@ -39,6 +39,18 @@ async function main(dir) {
     try { return (await PC.analyze({ marks, newDoc, oldDoc })).findings; }
     finally { await newDoc.destroy(); if (oldDoc) await oldDoc.destroy(); }
   };
+  if (process.argv[3] === 'appearance') {
+    const cases = {};
+    for (const name of ['same', 'color', 'size']) {
+      cases[name] = (await run(null, 'square-' + name, 'square-original'))
+        .filter(f => f.fromOld === 'annot').map(f => f.how);
+    }
+    console.log(cases);
+    assert.deepEqual(cases.same, []);
+    assert.deepEqual(cases.color, ['注釈（四角）の変更（色）']);
+    assert.deepEqual(cases.size, ['注釈（四角）の変更（形・位置）']);
+    return;
+  }
   const trim = (await run(null, 'trim-new', 'trim-old')).filter(x => x.cat === 'C2' && x.nbox);
   const outside = (await run(null, 'outside-new', 'outside-old')).filter(x => x.cat === 'C2' && x.nbox);
   const overlapping = await run('sticky-overlap', 'sticky-plain');
