@@ -424,8 +424,8 @@ PC.S = PC.DPI / 72;
 // 処理の途中で画面を更新できるよう、ときどき制御を返す
 PC.tick = () => new Promise(r => setTimeout(r, 0));
 
-// 処理時間の見込み(秒。A4 1ページあたり。検証環境で照合の段階ごとに測った時間)。照合前の目安(ui.js)と、照合中の進み具合のバーの
-//   割り振り(PC.progressPlan)の両方に使う(パソコンの速さで変わるが、段階どうしの割合はおおむね変わらない)
+// 処理時間の見込み(秒。A4 1ページあたり。検証環境で照合の段階ごとに測った時間)。照合中の進み具合のバーの
+//   割り振り(PC.progressPlan)に使う。開始前の目安は timeest.js で求める
 //   pairNew・pairSrc・pairOld: ページの対応を調べるための特徴の読み取り(成果物・原稿の種類ごと・旧版)。pairMatch: 原稿1ページと成果物1ページの組を比べる
 //   page: 原稿1ページの照合(種類ごと。scan3 は紙の赤字原稿を旧版と成果物のPDFどうしで比べるもの、content はレイアウトの違う原稿、data はデータファイルのページ)
 //   oldCmp: 旧版1ページと成果物の字の比べ合わせ。oldLook: 旧版から見た目が変わった所(移動の見分けを含む)。oldThumb: 旧版の表示用の画像
@@ -10351,6 +10351,84 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   };
 })();
 
+// ---- timeest.js ----
+// 開始前の処理時間。PC.COST は照合中のバーの配分に使う。この表は一式の実測から待ち時間を多めに見積もるためのもの。
+'use strict';
+(() => {
+  const A4 = 595 * 842;
+  // 同じような入力でも利用者のPCでは約1.3倍かかった。検証環境向けの積み上げに、PCの速さの余裕として1.5倍を掛ける。
+  const MARGIN = 1.5;
+  // PDFのページ寸法は全ページを読む。画像・注釈は描画命令などの読み取りが重いので、先頭・中央・末尾だけ調べる。
+  PC.timePdf = async (doc, marks) => {
+    const n = doc.numPages, sample = new Set([1, Math.ceil(n / 2), n]);
+    let area = 0, large = 0, images = 0, mk = marks ? 'annot' : null;
+    for (let i = 1; i <= n; i++) {
+      const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
+      const a = vp.width * vp.height;
+      area += Math.max(0.5, a / A4);
+      large += Math.max(0, (a - PC.MEM.px / PC.S ** 2) / A4);
+      if (!sample.has(i)) continue;
+      try {
+        const boxes = await PC.imageBoxes(doc, i - 1);
+        images = Math.max(images, boxes.length);
+        if (marks && mk !== 'scan') {
+          const ann = await PC.annotations(doc, i - 1);
+          if (ann.length && (await PC.textChars(doc, i - 1)).length) continue;
+          mk = boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * a) ? 'scan' : 'digital';
+        }
+      } catch (err) {
+        if (marks) mk = 'scan';
+      }
+    }
+    return { area, large, images: images * n, mk };
+  };
+
+  PC.timeData = pages => {
+    const sheets = new Set(pages.map(p => p.sheet).filter(Boolean));
+    return {
+      chars: pages.reduce((n, p) => n + p.text.chars.length, 0),
+      rows: [...sheets].reduce((n, s) => n + s.rows.length, 0),
+    };
+  };
+
+  PC.estimateTime = ({ marks, nw, old }) => {
+    const pages = L => L.reduce((n, e) => n + (e.pages || 0), 0);
+    const pdfCost = (e, draw) => {
+      const m = e.time || {};
+      // 描画の画素数、上限を超える大きなページ、配置画像、圧縮された画像などの読み込み。
+      return draw * (m.area ?? e.pages ?? 1) + 2 * (m.large || 0) + 0.15 * (m.images || 0) + (e.size || 0) / 2e6;
+    };
+    const nNew = pages(nw), nOld = pages(old), nMarks = pages(marks);
+    // 辞書などの準備と、成果物の描画・チェック・結果のまとめ。
+    let t = 6 + nw.reduce((s, e) => s + pdfCost(e, 3), 0);
+    if (nMarks || nOld) {
+      // 文字データがあるPDFでも、一部の文字が図形や画像の場合は OCR に進む。開始前には分からないので余裕を取る。
+      t += 7 + nw.reduce((s, e) => s + 6 * (e.time?.area ?? e.pages ?? 1), 0);
+    }
+    for (const e of marks) {
+      if (PC.dataKind(e)) {
+        // 表・索引・差し込み印刷では、仮想ページ数のほか、表の行や字の数でも手間が増える。
+        t += 2 * e.pages + (e.time?.rows || 0) / 40 + (e.time?.chars || 0) / 2500;
+      } else {
+        // スキャンは300dpiで読み、位置合わせなど画素を扱う段階が多い。
+        const draw = { annot: 6, digital: 18, scan: 22 }[e.time?.mk || 'scan'];
+        t += 2 * e.pages + pdfCost(e, draw);
+      }
+    }
+    // 旧版は文字と見た目の両方を比べる。ページの対応では組み合わせも調べる。
+    t += old.reduce((s, e) => s + 3 * e.pages + pdfCost(e, 7), 0);
+    t += 0.002 * nNew * (nMarks + nOld);
+    return t * MARGIN;
+  };
+
+  PC.timeLabel = sec => sec <= 60 ? '1分以内' : `約${Math.ceil(sec / 60)}分`;
+  PC.remainingTime = (prior, elapsed, frac) => {
+    const rate = frac >= 0.1 ? MARGIN * elapsed / frac : 0;
+    // バーの配分と実際の時間にはずれがある。先に出した目安の残りと、進み具合から求めた残りの長い方を使う。
+    return Math.max(prior - elapsed, Math.max(prior, rate) * (1 - frac));
+  };
+})();
+
 // ---- ui.js ----
 // 画面: ファイルの選択 → 照合 → 一覧と画像で確認 → 確認結果の記録と出力
 'use strict';
@@ -10704,7 +10782,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   async function countPages(e) {
     if (!e.buf || e.pages != null || e.err) return;
     if (PC.dataKind(e)) {   // データファイル: 読み取って、照合に使うページの数を数える(読めないファイルはここで分かる)
-      try { e.pages = (await PC.readDataFile(e)).length; if (!e.pages) e.err = '文字が見つかりません（空のファイル、または文字のない内容です）。'; }
+      try { const pages = await PC.readDataFile(e); e.time = PC.timeData(pages); e.pages = pages.length; if (!e.pages) e.err = '文字が見つかりません（空のファイル、または文字のない内容です）。'; }
       catch (err) { e.err = (err && err.message || String(err)) + '。ファイルが壊れていないか、パスワードが付いていないか確かめてください。'; }
       return;
     }
@@ -10712,17 +10790,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (!PC.libsReady) return;   // 部品の準備ができたら数える
     try {
       const d = await PC.openPdf(e.buf.slice(0)), n = d.numPages;
-      //   処理時間の目安に使う: 1ページ目の大きさ(A4 を 1)。原稿は、照合と同じ見分け方で1ページ目の種類を決める
-      //   (注釈と文字データがある → 注釈を入れたPDF、ページを覆う画像がない → スキャンでないPDF、それ以外 → 紙のスキャン)
-      //   ページ数は、種類を決めてから入れる(それまでは「読み込み中」。決まる前の目安を出さないように)
-      try {
-        const pg = await d.getPage(1), vp = pg.getViewport({ scale: 1 }); e.area = Math.max(0.2, (vp.width * vp.height) / (595 * 842));
-        if (e.list === 'marks') {
-          const an = (await PC.annotations(d, 0)).length, tx = an ? (await PC.textChars(d, 0)).length : 0;
-          e.mk = an && tx ? 'annot' : (await PC.isDigitalPage(d, 0)) ? 'digital' : 'scan';
-        }
-      } catch (err) { /* 目安に使うだけなので、読めなくてもよい */ }
-      d.destroy(); e.pages = n;
+      try { e.time = await PC.timePdf(d, e.list === 'marks'); }
+      catch (err) { /* 目安に使う情報が読めないときは、ページ数で見積もる */ }
+      finally { await d.destroy(); }
+      e.pages = n;
     }
     catch (err) { e.err = /password/i.test(String(err && (err.name || '') + (err.message || err))) ? 'パスワード付きのPDFは使えません。パスワードを外したPDFを入れてください。' : 'PDFとして開けません。壊れているか、PDFではないファイルです。'; }
   }
@@ -10746,26 +10817,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const removeAt = (kind, i) => { S.lists[kind].splice(i, 1); S.doneMsg = ''; refresh(); };
   const clearList = kind => { S.lists[kind] = []; S.doneMsg = ''; refresh(); };
   const total = kind => S.lists[kind].reduce((n, e) => n + (e.pages || 0), 0);
-  // 処理時間の目安(秒): 照合の段階ごとの見込みの時間(PC.COST。A4 1ページあたり。照合中の進み具合のバーの割り振りと同じもの)を、
-  //   入れたファイルの種類・ページ数・大きさ(A4 を 1)で足し合わせる。原稿の種類は、ファイルの1ページ目で決めたもの(e.mk)。
-  //   パソコンの速さで変わるため、処理中は進み具合から見直す(progress)
-  const estimateSec = () => {
-    const C = PC.COST, A = e => e.area || 1, old = S.lists.old.length > 0, sum = (L, f) => L.reduce((t, e) => t + f(e), 0);
-    const nNew = sum(S.lists.nw, e => (e.pages || 0) * A(e)), nOld = sum(S.lists.old, e => (e.pages || 0) * A(e));
-    const kindOf = e => (PC.dataKind(e) ? 'data' : !PC.isPdf(e) ? 'scan' : e.mk || 'scan');
-    let t = C.base + C.checkBase + (C.check + C.shape) * nNew + C.final;
-    if (S.lists.marks.length) t += C.pairNew * nNew;
-    for (const e of S.lists.marks) {
-      const k = kindOf(e), n = (e.pages || 0) * (k === 'data' ? 1 : A(e));
-      t += n * (C.pairSrc[k] + C.page[k === 'scan' && old ? 'scan3' : k]);
-    }
-    if (old) {
-      t += C.pairNew * nNew + (C.pairOld + C.oldCmp + C.oldLook + C.oldThumb) * nOld;
-      if (S.lists.marks.some(e => ['scan', 'digital'].includes(kindOf(e)))) t += C.pairNew * nNew + C.pairOld * nOld;   // 紙の赤字原稿と旧版: 旧版のページの対応をもう1回
-    }
-    return t;
-  };
-  const roughly = sec => (sec < 50 ? '1分以内' : `約${Math.max(1, Math.round(sec / 60))}分`);
+  const estimateSec = () => PC.estimateTime(S.lists);
   //   入れたファイルの組み合わせ(照合した時と比べて、変わったかを見る)
   const sigOf = () => Object.keys(KIND).map(k => S.lists[k].map(e => `${e.name}:${e.size}:${e.mtime}`).join('|')).join('/');
   // 新しい校正: 入れたファイルと結果を空にして、最初の状態に戻す(詳細設定・確認の記録(このブラウザに残るもの)はそのまま)
@@ -10808,7 +10860,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (bad) msg = '読めないファイルがあります';
       else if (busy) msg = '読み込み中…';
       else if (!ready) msg = '成果物を入れてください';
-      else msg = `目安：${roughly(estimateSec())}`;
+      else msg = `目安：${PC.timeLabel(estimateSec())}`;
       if (S.addMsg) msg += '　' + S.addMsg;
     }
     $('pmsg').textContent = msg;
@@ -10845,27 +10897,23 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   });
 
   // ---- 照合の実行 ----
-  const ETA = { t0: 0, prior: 0, eta: null, at: 0, msg: '', frac: 0, timer: null };
-  const etaText = () => { if (ETA.eta == null || ETA.frac >= 1) return ''; const r = ETA.eta - (performance.now() - ETA.at) / 1000; return r < 20 ? '（まもなく終わります）' : `（あと${roughly(r)}）`; };
+  const ETA = { t0: 0, prior: 0, msg: '', frac: 0, timer: null };
+  const etaText = () => {
+    if (S.abort || ETA.frac >= 1) return '';
+    const r = PC.remainingTime(ETA.prior, (performance.now() - ETA.t0) / 1000, ETA.frac);
+    return `（残りの目安：${PC.timeLabel(r)}）`;
+  };
   const progress = (msg, frac) => {
-    if (S.running && ETA.t0 && frac > 0 && frac < 1) {
-      const el = (performance.now() - ETA.t0) / 1000;
-      if (el > 2 && frac > 0.02) {
-        const ext = el * (1 - frac) / frac, pri = Math.max(0, ETA.prior - el), w = Math.min(1, frac / 0.5), est = w * ext + (1 - w) * pri;
-        const cur = ETA.eta == null ? null : ETA.eta - (performance.now() - ETA.at) / 1000;
-        ETA.eta = cur == null ? est : 0.6 * cur + 0.4 * est; ETA.at = performance.now();
-      }
-    }
     ETA.msg = msg; ETA.frac = frac;
     $('pmsg').textContent = msg + (S.running ? etaText() : ''); $('pbar').style.width = Math.round(frac * 100) + '%';
   };
   const ABORT = new Error('中止しました');
   async function run(f) {
     S.running = true; S.abort = false; $('run').disabled = true; $('reset').hidden = true; $('stop').hidden = false; $('stop').disabled = false;
-    $('err').textContent = ''; progress('ファイルを開いています', 0);
+    $('err').textContent = '';
     const runSig = sigOf();   // 照合したファイルの組み合わせ(照合の途中でファイルを変えても、照合したほうを覚える)
-    Object.assign(ETA, { t0: performance.now(), prior: estimateSec(), eta: null, at: 0, frac: 0 });
-    ETA.eta = ETA.prior; ETA.at = ETA.t0;
+    Object.assign(ETA, { t0: performance.now(), prior: estimateSec() });
+    progress('ファイルを開いています', 0);
     clearInterval(ETA.timer); ETA.timer = setInterval(() => { if (S.running) $('pmsg').textContent = ETA.msg + etaText(); }, 1000);
     const mode = f.marks && f.marks.length ? (f.old && f.old.length ? 'all' : 'marks') : f.old && f.old.length ? 'old' : 'new';
     const t0 = performance.now(), opened = [];
@@ -10894,7 +10942,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       S.running = false; S.abort = false; clearInterval(ETA.timer); ETA.t0 = 0; refresh();
     }
   }
-  $('stop').onclick = () => { if (!S.running) return; S.abort = true; $('stop').disabled = true; ETA.eta = null; ETA.msg = '中止しています…'; $('pmsg').textContent = ETA.msg; };
+  $('stop').onclick = () => { if (!S.running) return; S.abort = true; $('stop').disabled = true; ETA.msg = '中止しています…'; $('pmsg').textContent = ETA.msg; };
   $('run').onclick = () => run(files()).catch(() => {});
   $('reset').onclick = resetAll; $('reset2').onclick = resetAll;
 
@@ -11724,7 +11772,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   refresh();
   // 自動テスト用の入口(画面操作と同じ処理を呼ぶ。f を省くと画面で選んだファイルを使う)
   const settled = async () => { while (S.loading.size) await Promise.all([...S.loading]); };
-  window.__pc = { run: async f => { await settled(); return run(f || files()); }, settled, files, add, get state() { return S; } };
+  window.__pc = { run: async f => { await settled(); return run(f || files()); }, settled, files, add, estimateSec, get state() { return S; } };
 })();
 </script>
 <script>

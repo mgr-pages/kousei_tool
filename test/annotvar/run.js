@@ -13,10 +13,14 @@ const path = require('path');
     await page.setInputFiles('#fMarks', path.join(data, 'genko.pdf'));
     await page.setInputFiles('#fNew', path.join(data, 'seika.pdf'));
     const result = await page.evaluate(async () => {
-      const { findings, pages } = await window.__pc.run();
-      return { findings, pages: pages.map(({ kind, crop, flip }) => ({ kind, crop, flip })) };
+      await window.__pc.settled();
+      const estimate = window.__pc.estimateSec?.();
+      const { findings, pages, seconds } = await window.__pc.run();
+      return { estimate, seconds, findings, pages: pages.map(({ kind, crop, flip }) => ({ kind, crop, flip })) };
     });
-    fs.writeFileSync(out, JSON.stringify(result));
+    const { estimate, seconds, ...report } = result;
+    fs.writeFileSync(out, JSON.stringify(report));
+    if (estimate != null) console.log(`時間の検証: ${JSON.stringify({ case: path.basename(out, '.json'), estimate, measured: seconds })}`);
   } finally {
     await browser.close();
   }

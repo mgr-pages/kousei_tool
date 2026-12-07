@@ -350,7 +350,7 @@
   async function countPages(e) {
     if (!e.buf || e.pages != null || e.err) return;
     if (PC.dataKind(e)) {   // データファイル: 読み取って、照合に使うページの数を数える(読めないファイルはここで分かる)
-      try { e.pages = (await PC.readDataFile(e)).length; if (!e.pages) e.err = '文字が見つかりません（空のファイル、または文字のない内容です）。'; }
+      try { const pages = await PC.readDataFile(e); e.time = PC.timeData(pages); e.pages = pages.length; if (!e.pages) e.err = '文字が見つかりません（空のファイル、または文字のない内容です）。'; }
       catch (err) { e.err = (err && err.message || String(err)) + '。ファイルが壊れていないか、パスワードが付いていないか確かめてください。'; }
       return;
     }
@@ -358,17 +358,10 @@
     if (!PC.libsReady) return;   // 部品の準備ができたら数える
     try {
       const d = await PC.openPdf(e.buf.slice(0)), n = d.numPages;
-      //   処理時間の目安に使う: 1ページ目の大きさ(A4 を 1)。原稿は、照合と同じ見分け方で1ページ目の種類を決める
-      //   (注釈と文字データがある → 注釈を入れたPDF、ページを覆う画像がない → スキャンでないPDF、それ以外 → 紙のスキャン)
-      //   ページ数は、種類を決めてから入れる(それまでは「読み込み中」。決まる前の目安を出さないように)
-      try {
-        const pg = await d.getPage(1), vp = pg.getViewport({ scale: 1 }); e.area = Math.max(0.2, (vp.width * vp.height) / (595 * 842));
-        if (e.list === 'marks') {
-          const an = (await PC.annotations(d, 0)).length, tx = an ? (await PC.textChars(d, 0)).length : 0;
-          e.mk = an && tx ? 'annot' : (await PC.isDigitalPage(d, 0)) ? 'digital' : 'scan';
-        }
-      } catch (err) { /* 目安に使うだけなので、読めなくてもよい */ }
-      d.destroy(); e.pages = n;
+      try { e.time = await PC.timePdf(d, e.list === 'marks'); }
+      catch (err) { /* 目安に使う情報が読めないときは、ページ数で見積もる */ }
+      finally { await d.destroy(); }
+      e.pages = n;
     }
     catch (err) { e.err = /password/i.test(String(err && (err.name || '') + (err.message || err))) ? 'パスワード付きのPDFは使えません。パスワードを外したPDFを入れてください。' : 'PDFとして開けません。壊れているか、PDFではないファイルです。'; }
   }
@@ -392,26 +385,7 @@
   const removeAt = (kind, i) => { S.lists[kind].splice(i, 1); S.doneMsg = ''; refresh(); };
   const clearList = kind => { S.lists[kind] = []; S.doneMsg = ''; refresh(); };
   const total = kind => S.lists[kind].reduce((n, e) => n + (e.pages || 0), 0);
-  // 処理時間の目安(秒): 照合の段階ごとの見込みの時間(PC.COST。A4 1ページあたり。照合中の進み具合のバーの割り振りと同じもの)を、
-  //   入れたファイルの種類・ページ数・大きさ(A4 を 1)で足し合わせる。原稿の種類は、ファイルの1ページ目で決めたもの(e.mk)。
-  //   パソコンの速さで変わるため、処理中は進み具合から見直す(progress)
-  const estimateSec = () => {
-    const C = PC.COST, A = e => e.area || 1, old = S.lists.old.length > 0, sum = (L, f) => L.reduce((t, e) => t + f(e), 0);
-    const nNew = sum(S.lists.nw, e => (e.pages || 0) * A(e)), nOld = sum(S.lists.old, e => (e.pages || 0) * A(e));
-    const kindOf = e => (PC.dataKind(e) ? 'data' : !PC.isPdf(e) ? 'scan' : e.mk || 'scan');
-    let t = C.base + C.checkBase + (C.check + C.shape) * nNew + C.final;
-    if (S.lists.marks.length) t += C.pairNew * nNew;
-    for (const e of S.lists.marks) {
-      const k = kindOf(e), n = (e.pages || 0) * (k === 'data' ? 1 : A(e));
-      t += n * (C.pairSrc[k] + C.page[k === 'scan' && old ? 'scan3' : k]);
-    }
-    if (old) {
-      t += C.pairNew * nNew + (C.pairOld + C.oldCmp + C.oldLook + C.oldThumb) * nOld;
-      if (S.lists.marks.some(e => ['scan', 'digital'].includes(kindOf(e)))) t += C.pairNew * nNew + C.pairOld * nOld;   // 紙の赤字原稿と旧版: 旧版のページの対応をもう1回
-    }
-    return t;
-  };
-  const roughly = sec => (sec < 50 ? '1分以内' : `約${Math.max(1, Math.round(sec / 60))}分`);
+  const estimateSec = () => PC.estimateTime(S.lists);
   //   入れたファイルの組み合わせ(照合した時と比べて、変わったかを見る)
   const sigOf = () => Object.keys(KIND).map(k => S.lists[k].map(e => `${e.name}:${e.size}:${e.mtime}`).join('|')).join('/');
   // 新しい校正: 入れたファイルと結果を空にして、最初の状態に戻す(詳細設定・確認の記録(このブラウザに残るもの)はそのまま)
@@ -454,7 +428,7 @@
       if (bad) msg = '読めないファイルがあります';
       else if (busy) msg = '読み込み中…';
       else if (!ready) msg = '成果物を入れてください';
-      else msg = `目安：${roughly(estimateSec())}`;
+      else msg = `目安：${PC.timeLabel(estimateSec())}`;
       if (S.addMsg) msg += '　' + S.addMsg;
     }
     $('pmsg').textContent = msg;
@@ -491,27 +465,23 @@
   });
 
   // ---- 照合の実行 ----
-  const ETA = { t0: 0, prior: 0, eta: null, at: 0, msg: '', frac: 0, timer: null };
-  const etaText = () => { if (ETA.eta == null || ETA.frac >= 1) return ''; const r = ETA.eta - (performance.now() - ETA.at) / 1000; return r < 20 ? '（まもなく終わります）' : `（あと${roughly(r)}）`; };
+  const ETA = { t0: 0, prior: 0, msg: '', frac: 0, timer: null };
+  const etaText = () => {
+    if (S.abort || ETA.frac >= 1) return '';
+    const r = PC.remainingTime(ETA.prior, (performance.now() - ETA.t0) / 1000, ETA.frac);
+    return `（残りの目安：${PC.timeLabel(r)}）`;
+  };
   const progress = (msg, frac) => {
-    if (S.running && ETA.t0 && frac > 0 && frac < 1) {
-      const el = (performance.now() - ETA.t0) / 1000;
-      if (el > 2 && frac > 0.02) {
-        const ext = el * (1 - frac) / frac, pri = Math.max(0, ETA.prior - el), w = Math.min(1, frac / 0.5), est = w * ext + (1 - w) * pri;
-        const cur = ETA.eta == null ? null : ETA.eta - (performance.now() - ETA.at) / 1000;
-        ETA.eta = cur == null ? est : 0.6 * cur + 0.4 * est; ETA.at = performance.now();
-      }
-    }
     ETA.msg = msg; ETA.frac = frac;
     $('pmsg').textContent = msg + (S.running ? etaText() : ''); $('pbar').style.width = Math.round(frac * 100) + '%';
   };
   const ABORT = new Error('中止しました');
   async function run(f) {
     S.running = true; S.abort = false; $('run').disabled = true; $('reset').hidden = true; $('stop').hidden = false; $('stop').disabled = false;
-    $('err').textContent = ''; progress('ファイルを開いています', 0);
+    $('err').textContent = '';
     const runSig = sigOf();   // 照合したファイルの組み合わせ(照合の途中でファイルを変えても、照合したほうを覚える)
-    Object.assign(ETA, { t0: performance.now(), prior: estimateSec(), eta: null, at: 0, frac: 0 });
-    ETA.eta = ETA.prior; ETA.at = ETA.t0;
+    Object.assign(ETA, { t0: performance.now(), prior: estimateSec() });
+    progress('ファイルを開いています', 0);
     clearInterval(ETA.timer); ETA.timer = setInterval(() => { if (S.running) $('pmsg').textContent = ETA.msg + etaText(); }, 1000);
     const mode = f.marks && f.marks.length ? (f.old && f.old.length ? 'all' : 'marks') : f.old && f.old.length ? 'old' : 'new';
     const t0 = performance.now(), opened = [];
@@ -540,7 +510,7 @@
       S.running = false; S.abort = false; clearInterval(ETA.timer); ETA.t0 = 0; refresh();
     }
   }
-  $('stop').onclick = () => { if (!S.running) return; S.abort = true; $('stop').disabled = true; ETA.eta = null; ETA.msg = '中止しています…'; $('pmsg').textContent = ETA.msg; };
+  $('stop').onclick = () => { if (!S.running) return; S.abort = true; $('stop').disabled = true; ETA.msg = '中止しています…'; $('pmsg').textContent = ETA.msg; };
   $('run').onclick = () => run(files()).catch(() => {});
   $('reset').onclick = resetAll; $('reset2').onclick = resetAll;
 
@@ -1370,5 +1340,5 @@
   refresh();
   // 自動テスト用の入口(画面操作と同じ処理を呼ぶ。f を省くと画面で選んだファイルを使う)
   const settled = async () => { while (S.loading.size) await Promise.all([...S.loading]); };
-  window.__pc = { run: async f => { await settled(); return run(f || files()); }, settled, files, add, get state() { return S; } };
+  window.__pc = { run: async f => { await settled(); return run(f || files()); }, settled, files, add, estimateSec, get state() { return S; } };
 })();

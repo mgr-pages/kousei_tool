@@ -205,3 +205,10 @@ sed 's/^/   /' "$OUT/realcheck.txt"
 
 # 注釈PDFの組み方の一覧も合格の基準に入れる。
 bash test/annotvar/run.sh "$OUT/annotvar"
+annot_status=$?
+
+# 各照合で記録した見込みと実測を比べる(照合のやり直しはしない)。
+python3 test/timeest/check.py "$OUT"
+time_status=$?
+if [ "$annot_status" -ne 0 ]; then exit "$annot_status"; fi
+exit "$time_status"
