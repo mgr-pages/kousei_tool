@@ -24,8 +24,9 @@
   // ---- 字の書かれた位置: 描画の命令(文字を書く命令と、書く位置・書体・字の大きさ・字間・語間・長体・ベースラインの上下)から、字ごとの左右の位置を求める ----
   //   ページの文字データ(pdf.js の getTextContent)には文字列ごとの位置と幅しかなく、字の位置をその幅から割り振ると、欧文の字ごとの幅の違い・
   //   字間・語間の分だけずれる。描画の命令の字の位置は、PDFに書かれた確かな位置
-  //   描画の命令は、ページごとに1回だけ読み、次の2つを数値の並びで覚えておく(文書を閉じるまで。1字あたり 24 バイト: 100万字で約 24MB):
+  //   描画の命令は、ページごとに1回だけ読み、次の2つを数値の並びで覚えておく(文書を閉じるまで。横組みでは1字あたり約29バイト):
   //   ・pos: 横組みで、表示の上で回転していない字(ページの /Rotate も含めて見る)の { K: 照合用の字の番号, X0, X1: 左右, Y: 字の並ぶ線の高さ }(pt、ページの左上が原点)
+  //   ・pos には、通常の塗りの色と、1字だけのテキストオブジェクトかどうかも付ける。
   //   ・adv: 文字を書く命令のすべての字の { C: 字の番号, W: 送り幅(1000 分の1 em。直後の字送りの調整を含む) }(PC.glyphWidths が使う)
   //   字は、ページの文字データと同じ形にそろえる(pdf.js が文字データで行う正規化 normalizeUnicode: 合字(ﬁ など)をばらした字にするなど。
   //   ばらした字は、送りを字数で等分する)。字の送りは pdf.js の描き方と同じ(縦組みは下へ進む。q・Q では字の位置も保存・復元する)
@@ -37,7 +38,7 @@
     return byDoc.get(pno);
   };
   const readGlyphs = async (doc, pno) => {
-    const K = [], X0 = [], X1 = [], Y = [], C = [], W = [];
+    const K = [], X0 = [], X1 = [], Y = [], C = [], W = [], fills = [], objects = [], sizes = [0];
     try {
       const page = await doc.getPage(pno + 1), vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS, VT = vp.transform;
       const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
@@ -47,7 +48,7 @@
       await Promise.all([...ids].map(async id => fonts.set(id, await Promise.race([new Promise(r => page.commonObjs.get(id, r)), new Promise(r => setTimeout(() => r(null), 5000))]))));
       const I = [1, 0, 0, 1, 0, 0];
       //   描画の状態(q・Q で保存・復元されるもの): 変換・書体・字の大きさ・字間・語間・長体・ベースラインの上下・行送り(と、pdf.js と同じく字の位置)
-      let g = { ctm: I, fm: [0.001, 0, 0, 0.001, 0, 0], fs: 1, cs: 0, ws: 0, hs: 1, rise: 0, lead: 0, vert: false, dvm: null }, tm = I, tlm = I;
+      let g = { ctm: I, fm: [0.001, 0, 0, 0.001, 0, 0], fs: 1, cs: 0, ws: 0, hs: 1, rise: 0, lead: 0, vert: false, dvm: null, fill: 0, mode: 0, plain: true }, tm = I, tlm = I;
       const stack = [], move = (tx, ty) => { tlm = mul(tlm, [1, 0, 0, 1, tx, ty]); tm = tlm; };
       const show = arr => {
         for (const gl of arr || []) {
@@ -58,6 +59,7 @@
           }
           if (!gl) continue;
           const sp = g.cs + (gl.isSpace ? g.ws : 0), us = gl.unicode == null ? [] : [...norm(String(gl.unicode))];
+          sizes[sizes.length - 1] += us.filter(ch => ch.trim()).length;
           for (const ch of us) { C.push(ch.codePointAt(0)); W.push((gl.width || 0) / us.length); }
           if (g.vert) {   // 縦組み: 下へ進む(pdf.js と同じ: 送り = 縦の送り幅 × 字の大きさ − 字間・語間)
             const vm = gl.vmetric || g.dvm, w = vm ? -vm[0] : gl.width || 1000;
@@ -69,7 +71,7 @@
             const M = mul(VT, mul(g.ctm, tm)), rot = Math.abs(M[1]) > 1e-3 * Math.abs(M[0]) || Math.abs(M[2]) > 1e-3 * Math.abs(M[3]) || M[0] <= 0;
             if (!rot) {
               const x0 = M[4] + M[2] * g.rise, y = M[5] + M[3] * g.rise, dx = M[0] * w * g.hs / us.length;
-              us.forEach((ch, t) => { K.push(PC.fold(ch).codePointAt(0)); X0.push(x0 + t * dx); X1.push(x0 + (t + 1) * dx); Y.push(y); });
+              us.forEach((ch, t) => { K.push(PC.fold(ch).codePointAt(0)); X0.push(x0 + t * dx); X1.push(x0 + (t + 1) * dx); Y.push(y); objects.push(sizes.length - 1); fills.push(g.plain && g.mode === 0 ? g.fill : -1); });
             }
           }
           tm = mul(tm, [1, 0, 0, 1, (w + sp) * g.hs, 0]);
@@ -82,7 +84,14 @@
         else if (fn === O.transform) g = { ...g, ctm: mul(g.ctm, a) };
         else if (fn === O.paintFormXObjectBegin) { stack.push({ g, tm, tlm }); if (a && a[0]) g = { ...g, ctm: mul(g.ctm, a[0]) }; }
         else if (fn === O.paintFormXObjectEnd) { const t = stack.pop(); if (t) ({ g, tm, tlm } = t); }
-        else if (fn === O.beginText) { tm = I; tlm = I; }
+        else if (fn === O.beginText) { tm = I; tlm = I; sizes.push(0); }
+        else if (fn === O.setFillRGBColor) {
+          const [r, gr, b] = a;
+          g = { ...g, fill: (r << 16) | (gr << 8) | b };
+        }
+        else if (fn === O.setFillColorN || fn === O.setFillColor || fn === O.setFillColorSpace) g = { ...g, fill: -1 };
+        else if (fn === O.setTextRenderingMode) g = { ...g, mode: a[0] };
+        else if (fn === O.setGState && a[0].some(([k]) => k === 'ca' || k === 'BM' || k === 'SMask')) g = { ...g, plain: false };
         else if (fn === O.setFont) { const f = fonts.get(a[0]); g = { ...g, fm: (f && f.fontMatrix) || [0.001, 0, 0, 0.001, 0, 0], fs: a[1], vert: !!(f && f.vertical), dvm: (f && f.defaultVMetrics) || null }; }
         else if (fn === O.setTextMatrix) { tlm = Array.from(a); tm = tlm; }
         else if (fn === O.moveText) move(a[0], a[1]);
@@ -100,7 +109,7 @@
       }
       page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(メモリの上限の目安を守るため。このページの描画の命令は、ここでしか読まない)
     } catch (e) { K.length = C.length = 0; }
-    return { pos: { K: Uint32Array.from(K), X0: Float32Array.from(X0), X1: Float32Array.from(X1), Y: Float32Array.from(Y) }, adv: { C: Uint32Array.from(C), W: Float32Array.from(W) } };
+    return { pos: { K: Uint32Array.from(K), X0: Float32Array.from(X0), X1: Float32Array.from(X1), Y: Float32Array.from(Y), fill: Int32Array.from(fills), single: Uint8Array.from(objects, k => sizes[k] === 1) }, adv: { C: Uint32Array.from(C), W: Float32Array.from(W) } };
   };
   PC.glyphPos = async (doc, pno) => (await opGlyphs(doc, pno)).pos;
   //   ページの文字データの字(PDFの中の順)に、描画の命令の字の位置を当てる: 前の字を当てた所より後ろの描画の命令の字のうち、同じ字(照合用の字)で、
@@ -118,7 +127,7 @@
       let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < p) lo = m + 1; else hi = m; }
       for (let i = lo; i < a.length; i++) {
         const t = a[i];
-        if (Math.abs(Y[t] - it.bl) <= 0.5 * it.size && X0[t] >= it.box[0] - 0.5 * it.size && X1[t] <= it.box[2] + 0.5 * it.size) { c.box = [X0[t], c.box[1], X1[t], c.box[3]]; p = t + 1; break; }
+        if (Math.abs(Y[t] - it.bl) <= 0.5 * it.size && X0[t] >= it.box[0] - 0.5 * it.size && X1[t] <= it.box[2] + 0.5 * it.size) { c.box = [X0[t], c.box[1], X1[t], c.box[3]]; c.fill = G.fill[t]; c.single = !!G.single[t]; p = t + 1; break; }
       }
     }
     //   文字列の枠の左右も、字の枠に合わせる(文字列の幅には、まとめたときに入れた空白の分などが入ることがあるため)
@@ -329,8 +338,14 @@
   };
 
   // ---- ページに置かれた画像の範囲(pt): 描画命令をたどり、画像が描かれる単位正方形を写す ----
+  const imageBoxes = new WeakMap();
   PC.imageBoxes = async (doc, pno) => {
-    const page = await doc.getPage(pno + 1), vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
+    const page = await doc.getPage(pno + 1);
+    if (!imageBoxes.has(page)) imageBoxes.set(page, readImageBoxes(page));
+    return imageBoxes.get(page);
+  };
+  async function readImageBoxes(page) {
+    const vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
     const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
     const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject].filter(x => x !== undefined));
     const out = [], stack = [];
@@ -818,7 +833,7 @@
     [new RegExp(`^${QT}を?(?:→|⇒|->|＞|>)${QT}`), m => ({ drop: m[1], want: m[2] })],
     [new RegExp(`^${QT}を${QT}に(?:変更|修正|訂正|差し?替え?|直す|直して)?`), m => ({ drop: m[1], want: m[2] })],
     [new RegExp(`^(?:→|⇒)?${QT}に(?:変更|修正|訂正|差し?替え?|統一|直す|直して)`), m => ({ want: m[1] })],
-    [new RegExp(`^${QT}を?(?:追加|追記|挿入|入れる|入れて|加える|加えて)`), m => ({ want: m[1] })],
+    [new RegExp(`^${QT}を?(?:追加|追記|挿入|入レ|入れる|入れて|加える|加えて)`), m => ({ want: m[1], insert: true })],
     [new RegExp(`^${QT}を?(?:トル|削除|取る|取って|カット|不要)`), m => ({ drop: m[1] })],
     [/^([^→⇒]{1,30}?)(?:→|⇒|->)([^→⇒]{1,30})$/, m => ({ drop: m[1], want: m[2] })],
     [new RegExp(`^(.{1,30})を(.{1,30}?)に(?:変更|修正|訂正|差し?替え?)${DO}`), m => ({ drop: m[1], want: m[2] })],
@@ -828,13 +843,24 @@
   ];
   //   書式・レイアウトの言葉(「太字に変更」の「太字」は、成果物に載る文字ではない)
   PC.LAYOUT_WORD = /太字|細字|書体|ゴシック|明朝|イタリック|斜体|色|サイズ|大きく|小さく|字下げ|改行|追い込み|揃え|そろえ|センター|中央|左寄せ|右寄せ|行間|字間|詰め|アキ|空き|位置|移動|写真|画像|図|トリミング|ルビ|下線|囲み|網/;
+  PC.imageInstr = s => /[QＱ][RＲ](?:コード)?/i.test(s) && /差し?替|入れ替|変更|更新|貼り|差替|交換/.test(s);
   PC.instrTarget = s => {
-    const t = String(s || '').replace(/[（(][^）)]*(以下同様|全体|同様)[^）)]*[）)]/g, '').replace(/\s+/g, '');
+    let t = String(s || '').replace(/[（(][^）)]*(以下同様|全体|同様)[^）)]*[）)]/g, '').replace(/\s+/g, '');
+    const hint = t.match(/^[（(]([^）)]+?)(?:の)?(?:あと|後|前)(?:に)?[）)]/);
+    if (hint) t = t.slice(hint[0].length);
+    const textURL = /表示|表記|印字|文字|本文|文中|リンク先の表記/.test(t.replace(/https?:[^」』"”\s]+/gi, ''));
+    const qr = PC.imageInstr(t), url = /https?:\/\//i.test(t);
+    if (qr && !textURL) return null;
     for (const [re, f] of INSTR_RULES) {
       const m = t.match(re);
       if (!m) continue;
       const r = f(m), quoted = re.source.startsWith('^' + QT) || re.source.startsWith('^(?:→|⇒)?' + QT);
+      if (url && !textURL && !(quoted && r.want && r.drop)) return null;
       if (!quoted && [r.want, r.drop].some(x => x && (PC.LAYOUT_WORD.test(x) || /^(赤|青|黒|白|緑|黄|ピンク|オレンジ|グレー|紺|金|銀)[色字]?$/.test(x)))) return null;
+      if (hint && r.insert) {
+        r.place = hint[1].replace(/^[「『]|[」』]$/g, '');
+        r.beforePlace = /前(?:に)?[）)]$/.test(hint[0]);
+      }
       return r;
     }
     return null;

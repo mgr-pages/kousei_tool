@@ -173,8 +173,15 @@
       // 取り消し線・下線・マーカーは、どの文字の上に引いたかの範囲(QuadPoints)も取り出す
       const quads = [];
       if (a.quadPoints) for (let i = 0; i + 7 < a.quadPoints.length; i += 8) { const q = a.quadPoints; quads.push(px([Math.min(q[i], q[i + 4]), Math.min(q[i + 1], q[i + 5]), Math.max(q[i + 2], q[i + 6]), Math.max(q[i + 1], q[i + 5])])); }
+      // 線や手書きは、PDFにある点を表示の座標に移す。
+      const rawPaths = a.inkLists || [a.vertices || a.lineCoordinates].filter(Boolean);
+      const paths = rawPaths.map(points => {
+        const path = [];
+        for (let j = 0; j + 1 < points.length; j += 2) path.push(vp.convertToViewportPoint(points[j], points[j + 1]));
+        return path;
+      });
       //   id・irt: 返信(In Reply To)のつながり。返信は、返信先のコメントにつなげて読む
-      return { type: a.subtype, box: px(a.rect), quads, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
+      return { type: a.subtype, box: px(a.rect), quads, paths, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
     });
   };
 
