@@ -2,6 +2,7 @@
 'use strict';
 (function () {
   const { morph } = PC;
+  PC.ANN_SHAPE = new Set(['Square', 'Circle', 'Line', 'Polygon', 'PolyLine', 'Ink']);
   PC.MARKUP = new Set(['StrikeOut', 'Underline', 'Squiggly', 'Highlight']);
 
   // 赤い画素(HSVの色相が赤、彩度・明度が一定以上)
@@ -26,9 +27,9 @@
   PC.fromAnnots = (withA, without, notes) => {
     const n = withA.w * withA.h, rm = new Uint8Array(n);
     for (let i = 0, j = 0; i < n; i++, j += 4) rm[i] = Math.max(Math.abs(withA.d[j] - without.d[j]), Math.abs(withA.d[j + 1] - without.d[j + 1]), Math.abs(withA.d[j + 2] - without.d[j + 2])) > 40 ? 255 : 0;
-    // 挿入・取り消し線・下線・マーカーの注釈は、位置情報から直接読むため描画からは除く
+    // 位置情報から読む注釈の描画は、赤字の検出から除く。
     const clear = ([x0, y0, x1, y1]) => { for (let y = Math.max(0, Math.round(y0) - 3); y < Math.min(withA.h, Math.round(y1) + 3); y++) for (let x = Math.max(0, Math.round(x0) - 3); x < Math.min(withA.w, Math.round(x1) + 3); x++) rm[y * withA.w + x] = 0; };
-    for (const nt of notes) { if (nt.type === 'Caret' || PC.typedNote(nt)) clear(nt.box); else if (PC.MARKUP.has(nt.type) && nt.quads.length) nt.quads.forEach(clear); }
+    for (const nt of notes) { if (nt.type === 'Caret' || nt.type === 'Text' || PC.ANN_SHAPE.has(nt.type) || PC.typedNote(nt)) clear(nt.box); else if (PC.MARKUP.has(nt.type) && nt.quads.length) nt.quads.forEach(clear); }
     return { rm, shown: withA };
   };
 

@@ -10,8 +10,8 @@
     { key: 'NG', label: '指示どおりになっていない', test: f => f.auto === 'ng', need: true },
     { key: 'OK', label: '自動で確認済み（指示どおり）', test: f => f.auto === 'ok', minor: true, auto: true },
     { key: 'OLD', label: '前回のまま（原稿のない部分）', test: f => f.oldSame, minor: true },
-    //   仕上がり(トンボ)の外だけの、旧版(前回)からの変化: 印刷されない所なので数えない(一覧から外して「参考」へ。件数は結果の概要に添える)
-    { key: 'OUT', label: '仕上がりの外（印刷されない所）の変化（数えていない）', test: f => !!f.fromOld && !!f.outTrim, minor: true },
+    //   仕上がり(トンボ)の外だけの変化: 印刷されない所なので数えない(一覧から外して「参考」へ。件数は結果の概要に添える)
+    { key: 'OUT', label: '仕上がりの外（印刷されない所）の変化（数えていない）', test: f => f.outTrim && (f.fromOld || f.cat === 'C2' || f.cat === 'C3'), minor: true },
     // 原稿がなく旧版と比べたとき: 前回の成果物から変わった所(指示がないので、意図した変更かを確かめるもの)
     //   旧版から動かした範囲(1か所1件。中身が同じかを添える): 動かしただけで違いの項目が何十件にもならないように、ほかの変化と分けて示す
     //   同じ所をまとめた項目で、中に「直す必要がありそう」な成果物だけのチェックがあるもの(まとめても、重さは軽くしない)
@@ -170,12 +170,14 @@
         : [`${prev}の注釈（成果物にない）`, `${prev}のPDFに付いていた注釈（コメント・図形などの書き込み）が、成果物にはありません。直す指示なら、旧版を「原稿」の欄に入れると、指示どおりに直っているかを確かめられます`];
     }
     if (f.cat === 'U') return ['文字として確かめていない', UWHY[f.why] || UWHY.none];
+    if (groupOf(f)?.key === 'OUT') return ['仕上がりの外の変化', '成果物の仕上がり枠の外にあります'];
     if (f.fromOld && f.para) return [S.runMode === 'old' ? '前回から変わった' : '指示にない変更（旧版から）', `同じ段落の中の違い ${+f.para}か所を、1件にまとめています（下に所ごとの旧→新。ページの枠は違う所ごと）。意図した変更か確認`];
     if (f.fromOld && f.cat === 'V') return ['書き方だけ変わった', `${S.runMode === 'old' ? '前回の成果物' : '旧版'}から、全角・半角などの書き方だけが変わっています。意図した変更か確認`];
     if (f.fromOld && S.runMode === 'old') return ['前回から変わった', f.fromOld === 'del' ? '前回の成果物にあった文字がなくなっています。意図した削除か確認' : (f.segs || []).some(g => g[0] === '-') ? '前回の成果物から変わっています。意図した変更か確認' : '前回の成果物にない文字があります。意図した追加か確認'];
     if (f.fromOld) return ['指示にない変更（旧版から）', f.fromOld === 'del' ? '旧版にあった文字がなくなっています（原稿のない部分）。意図した削除か確認' : (f.segs || []).some(g => g[0] === '-') ? '旧版から変わっています（原稿のない部分）。意図した変更か確認' : '旧版にない文字があります（原稿のない部分）。意図した変更か確認'];
     if (f.cat === 'J') return [JT[f.j.kind] || '成果物の確認', f.j.msg];
     if (f.auto === 'ok') return f.byInstr ? ['指示どおりの違い', `原稿の指示「${f.byInstr.replace(/\s+/g, ' ')}」のとおりに変わっています（自動で確認済み）`] : ['指示どおり', (f.check || '').includes('削除') ? '指示どおり消えています（自動で確認済み）' : '指示の文字が成果物にあります（自動で確認済み）'];
+    if (f.auto === 'ng' && (f.check || '').includes('成果物「')) return ['指示どおりになっていない？', f.check];
     if (f.auto === 'ng') return ['指示どおりになっていない？', (f.check || '').includes('削除') ? '消す指示の文字が、成果物に残っている可能性があります' : '指示の文字が、成果物の該当箇所に見当たりません'];
     if (f.cat === 'B' || f.cat === 'B2') return isLight(f) ? ['直っていない？', (f.how || '').includes('引き出し線') ? '細い線なので、引き出し線かもしれません' : '前の赤字の続き（行の折り返しなど）の可能性。念のため確認'] : ['直っていない', '赤字が修正後に反映されていません'];
     if (f.textSame) return ['字形だけの違い', '文字データは同じです。字のまとまり方・位置が変わっただけのことが多いので、念のため切り抜きで確認'];
@@ -605,7 +607,7 @@
   const pageFlip = i => {
     const pg = S.res && S.res.pages[i], fl = pg && pg.flip; if (!fl) return null;
     if (fl.old != null) { const o = (S.res.oldPages || [])[fl.old]; return o && fl.M ? { url: o.url, w: o.w, h: o.h, M: fl.M, label: '旧版' } : null; }
-    const im = pg.base || pg.left; return fl.src && im ? { url: im.url, w: im.w, h: im.h, M: null, label: '原稿' } : null;
+    const im = pg.base || pg.left; return fl.src && im ? { url: im.url, w: im.w, h: im.h, M: fl.M || null, label: '原稿' } : null;
   };
   //   項目の相手: 項目に旧版の所があればその旧版のページ、なければページの相手
   const itemFlip = f => {

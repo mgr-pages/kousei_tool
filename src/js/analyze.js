@@ -20,7 +20,7 @@
   // 修正後の文字データを読み順に並べ、枠に重なる文字の前後pad字までをつなげる(行の折り返しをまたぐ語も確認できる)
   function around(cs, b, pad) {
     const idx = [];
-    cs.forEach(([, r], i) => { const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2; if (cx >= b[0] - 12 && cx <= b[2] + 12 && cy >= b[1] - 12 && cy <= b[3] + 12) idx.push(i); });
+    cs.forEach(([, r], i) => { const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2; const h = (r[3] - r[1]) / 2; if (cx >= b[0] - h && cx <= b[2] + h && cy >= b[1] - h && cy <= b[3] + h) idx.push(i); });
     if (!idx.length) return '';
     return cs.slice(Math.max(0, Math.min(...idx) - pad), Math.min(cs.length, Math.max(...idx) + pad + 1)).map(c => c[0]).join('').replace(/\s/g, '');
   }
@@ -248,9 +248,30 @@
     }
     return ink > 0 && same >= 0.5 * ink;
   }
-  async function annotPage(src, p, nw, nc, cb, step, nref = null) {
+  // 注釈PDFの描画と枠は、成果物の切り出しの中の座標にそろえる。
+  async function alignAnnotImage(img, nw, M) {
+    if (img.w === nw.w && img.h === nw.h && M[0] === 1 && M[4] === 1 && !M[1] && !M[2] && !M[3]) return img;
+    const bmp = await createImageBitmap(new ImageData(img.d, img.w, img.h));
+    const c = document.createElement('canvas');
+    c.width = nw.w; c.height = nw.h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.setTransform(M[0], M[1], -M[1], M[4], M[2], M[3]);
+    ctx.drawImage(bmp, 0, 0); bmp.close();
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    c.width = c.height = 0;
+    return { w: nw.w, h: nw.h, d };
+  }
+  async function annotPage(src, p, nw, nc, cb, step, nref) {
     const { doc, i } = src.page(p);
-    const old = await PC.renderPage(doc, i, PC.DPI, false), oc = await PC.textCharsSnapped(doc, i, old);
+    const baseImage = await PC.renderPage(doc, i, PC.DPI, false);
+    const c0 = nref.crop ? nref.crop.slice(0, 2) : [0, 0], M = pxM(nref.drawT, c0);
+    const toNew = b => PC.mapBox(M, b);
+    const oc = (await PC.textCharsSnapped(doc, i, baseImage)).map(([c, b, ...rest]) => [c, toNew(b), ...rest]);
+    const old = await alignAnnotImage(baseImage, nw, M);
+    const notes0 = (await PC.annotations(doc, i)).map(n => ({ ...n, box: toNew(n.box), quads: n.quads.map(toNew), paths: n.paths.map(path => path.map(pt => PC.applyT(M, ...pt))) }));
+    const styleNotes = notes0.filter(n => /太字|太く|細字|ボールド|書体|ゴシック|明朝|斜体|色|サイズ|大きく|小さく/.test(n.text) && !PC.instrTarget(n.text));
+    const styleChange = c => styleNotes.some(n => [c.obox, c.nbox].some(b => b && ov(b, n.box)));
     step('文字のまとまりを解析', 0.1); await PC.tick();
     const oink = PC.textInk(old), nink = PC.textInk(nw);
     const ob = PC.blocks(old, oink), nb = PC.blocks(nw, nink);
@@ -272,29 +293,55 @@
         q.obox = union([q.obox, c.obox].filter(Boolean)); q.nbox = union([q.nbox, c.nbox].filter(Boolean));
       } else merged.push(c);
     }
-    mergeNumbers(merged, ot, oc, nt, nc);
-    describe(merged, ot, ol, nt, nl, oc, nc);
+    const oldPics = (await PC.imageBoxes(doc, i)).map(b => toNew(b.map(v => v * PC.S)));
+    const newPics = (await PC.imageBoxes(nref.doc, nref.q)).map(b => b.map((v, k) => (v - c0[k % 2]) * PC.S));
+    const inPics = (b, pics) => b && pics.some(p => {
+      const [x, y] = PC.center(b);
+      return x >= p[0] && x <= p[2] && y >= p[1] && y <= p[3];
+    });
+    const bodyChars = (cs, pics) => cs.filter(([, b]) => !inPics(b, pics));
+    const og = bodyChars(oc, oldPics), ng = bodyChars(nc, newPics);
+    mergeNumbers(merged, ot, og, nt, ng);
+    describe(merged, ot, ol, nt, nl, og, ng);
     //   文字データでも比べる(原稿も成果物もPDF): 字形のまとまり方が変わっただけの所を違いとしないように、また違う字を正しく示すように
-    let tx = null;
-    if (nref) {
-      step('文字データを比べています', 0.6); await PC.tick();
-      const At = await PC.pageText(doc, i), Bt = await PC.pageText(nref.doc, nref.q);
-      if (At.chars.length && Bt.chars.length) { const c0 = nref.crop ? [nref.crop[0], nref.crop[1]] : [0, 0]; tx = textDiffCore(At, Bt, [1, 0, c0[0], c0[1], 1], c0, ot, nt, merged, nref.crop, { annot: true }) || null; }
+    step('文字データを比べています', 0.6); await PC.tick();
+    const At = await PC.pageText(doc, i), Bt = await PC.pageText(nref.doc, nref.q);
+    const tx = At.chars.length && Bt.chars.length
+      ? textDiffCore(At, Bt, nref.T, c0, ot, nt, merged, nref.crop, { annot: true }) : null;
+    const shapeOnly = merged.filter(c => !c.fromText && !c.txt);
+    if (tx) {
+      // 文字データで違いを出した所や、同じ字が対応した所の字形の揺れを除く。
+      const remove = new Set(shapeOnly.filter(c => !c.look && c.textSame && !styleChange(c)));
+      for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
     }
-    merged.push(...layoutChanges(ot, ol, nt, nl, pairs));
+    for (const c of shapeOnly) if (inPics(c.obox, oldPics) || inPics(c.nbox, newPics)) {
+      Object.assign(c, { before: '', after: '', show: '図版・字形の変化', diff: null, picture: true });
+    }
+    const layout = layoutChanges(ot, ol, nt, nl, pairs);
+    const textChanges = merged.filter(c => c.fromText);
+    merged.push(...layout.filter(c => !textChanges.some(t => [c.obox, c.nbox].some(b => [t.obox, t.nbox].some(q => q && PC.gap(b, q) <= b[3] - b[1])))));
     const im = PC.imageChanges(old, nw, ob, nb); im.forEach(imageShow);
-    //   注釈を消した原稿の描画と成果物の描画がまったく同じ所の、字形・図版の変化は出さない(同じ大きさのときだけ)
-    const pd = PC.pixelDiff(old, nw);
+    // 少しの色差と、ふちの2画素の揺れは字形・図版の変化に数えない。
+    const pd = PC.pixelDiff(old, nw, 24, 2);
+    const styles = merged.filter(c => !c.fromText && styleChange(c));
     dropUnchanged(pd, merged, im);
+    for (const c of styles) if (!merged.includes(c)) merged.push(c);
     explainImages(pd, old, nw, merged, im, [...pairs.map(([k, l]) => [ot[k] && ot[k].box, nt[l] && nt[l].box]), ...(tx ? tx.moved : [])]);   // 画像の変化は、字の変化・字の移動で説明できない描画の違いだけ
     step('赤字を読み取り', 0.7); await PC.tick();
-    const notes0 = await PC.annotations(doc, i), withA = await PC.renderPage(doc, i, PC.DPI, true);
+    const withA = await alignAnnotImage(await PC.renderPage(doc, i, PC.DPI, true), nw, M);
     const { rm, shown } = PC.fromAnnots(withA, old, notes0);
     //   返信(In Reply To)は、返信先のコメントにつなげる(やり取りを1つの指示として読む)
     const byId = new Map(notes0.filter(n => n.id).map(n => [n.id, n]));
     for (const n of notes0) if (n.irt && byId.has(n.irt)) { let r = byId.get(n.irt); for (let k = 0; k < 20 && r.irt && byId.has(r.irt); k++) r = byId.get(r.irt); (r.replies = r.replies || []).push(n.text); n.isReply = true; }
     const notes = notes0.filter(n => !n.isReply).map(n => n.replies ? { ...n, text: [n.text, ...n.replies.map(t => '（返信）' + t)].join('\n'), thread: true } : n);
     const { an, used } = PC.anchors(rm, old.w, old.h, ol.filter(l => l.toks.length), ot, ob.filter(b => b.kind === 'image'));
+    for (const n of notes) {
+      if (!PC.ANN_SHAPE.has(n.type)) continue;
+      const box = n.paths.some(path => path.length)
+        ? union(n.paths.flatMap(path => path.map(([x, y]) => [x, y, x, y]))) : n.box;
+      const place = box.map((v, k) => v + (k < 2 ? -1 : 1) * PC.S);
+      an.push({ kind: 'area', object: true, box: place, how: `${ANN[n.type]}(注釈)`, stroke: -1, note: n.text, thread: !!n.thread });
+    }
     for (const n of notes) {   // 挿入の注釈は位置情報から直接読む
       if (n.type !== 'Caret') continue;
       const [x0, y0, x1] = n.box;
@@ -302,8 +349,13 @@
         const lb = l.box, h = lb[3] - lb[1];
         if (!l.vert && lb[1] - 0.3 * h <= y0 && y0 <= lb[3] + 0.6 * h && lb[0] <= x0 && x0 <= lb[2]) {
           const ks = l.toks.filter(k => (x0 - h / 2 <= ot[k].box[2] && ot[k].box[2] <= x1 + h / 2) || (x0 - h / 2 <= ot[k].box[0] && ot[k].box[0] <= x1 + h / 2));
-          if (ks.length) { an.push({ kind: 'insert', at: Math.min(...ks) + 1, span: [Math.min(...ks), Math.max(...ks) + 1], how: '挿入(注釈)', box: n.box.map(Math.trunc), stroke: -1, note: n.text }); break; }
+          if (ks.length) { an.push({ kind: 'insert', object: true, at: Math.min(...ks) + 1, span: [Math.min(...ks), Math.max(...ks) + 1], how: '挿入(注釈)', box: n.box.map(Math.trunc), stroke: -1, note: n.text }); break; }
         }
+      }
+    }
+    for (const n of notes) {
+      if (n.type === 'Caret' && !an.some(a => a.kind === 'insert' && a.note === n.text && ov(a.box, n.box))) {
+        an.push({ kind: 'area', object: true, how: '挿入(注釈)', box: n.box, stroke: -1, note: n.text, thread: !!n.thread });
       }
     }
     // 取り消し線・下線・マーカーの注釈: 引いた範囲に重なる字形を指示箇所にする
@@ -335,7 +387,7 @@
       if (n.type !== 'Text' || !String(n.text || '').trim() || an.some(a => ov(a.box, n.box, 4))) continue;
       an.push({ kind: 'area', how: '付箋(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text, thread: !!n.thread });
     }
-    for (const a of an) if (a.note === undefined) a.note = (notes.find(n => n.type !== 'Caret' && ov(n.box, a.box, 8)) || {}).text || (notes.find(n => n.type === 'Caret' && ov(n.box, a.box, 2)) || {}).text || '';
+    for (const a of an) if (a.note === undefined) a.note = (notes.find(n => n.type !== 'Caret' && n.type !== 'Text' && !PC.ANN_SHAPE.has(n.type) && ov(n.box, a.box, 8)) || {}).text || (notes.find(n => n.type === 'Caret' && ov(n.box, a.box, 2)) || {}).text || '';
     //   マーカーの注釈を描いたときの色の付いた縁など(注釈そのものの描画)から読んだ赤の印は、マーカーの注釈が受け持つので外す(同じ指示を二重に数えないように)
     const marks = notes.filter(n => PC.MARKUP.has(n.type) && n.quads && n.quads.length);
     for (let k = an.length - 1; k >= 0; k--) { const a = an[k]; if (a.stroke >= 0 && marks.some(n => n.text === a.note && a.box[0] >= n.box[0] - 12 && a.box[1] >= n.box[1] - 12 && a.box[2] <= n.box[2] + 12 && a.box[3] <= n.box[3] + 12)) an.splice(k, 1); }
@@ -345,9 +397,9 @@
     //   指示の所(まわり 3pt)の描画が、原稿と成果物でまったく同じ指示に印を付ける(still。その所は変わっていない)。あとで、文字データの裏づけのない変化
     //   (ページ全体が1つの図とみなされた変化・大きな字形のまとまりの変化など、違う画素がほかの所にあるもの)を、その指示の「直った」に数えない。
     //   指示の範囲の中がまったく同じ(stillIn)なら、画像・図版の変化は、その指示の「直った」に数えない(となりの字が動いただけの所など)
-    if (pd) for (const a of an) { const qs = a.quads && a.quads.length ? a.quads : [a.box]; a.still = !qs.some(q => pd.has(q, 3 * PC.S + 2)); a.stillIn = !qs.some(q => pd.has(q, 1)); }
+    if (pd) for (const a of an) { const qs = a.quads && a.quads.length ? a.quads : [a.box]; a.still = !styleNotes.some(n => n.text === a.note && ov(n.box, a.box)) && !qs.some(q => pd.has(q, 3 * PC.S + 2)); a.stillIn = !qs.some(q => pd.has(q, 1)); }
     //   base: 注釈を消した原稿の描画(パタパタ表示で成果物と交互に出す。赤字の印がちらつかないように)
-    return { kind: 'annot', ot, ol, nt, nl, ch: merged, im, an, notes, pairs: [...pairs, ...lookPairs], oc, nc, tx, restBoxes: restBoxesOf(rm, used, old.w, old.h), left: shown, right: nw, base: old, w: old.w };
+    return { kind: 'annot', ot, ol, nt, nl, ch: merged, im, an, notes, pairs: [...pairs, ...lookPairs], oc, nc, tx, restBoxes: restBoxesOf(rm, used, old.w, old.h), left: shown, right: nw, base: baseImage, flipM: M, w: old.w };
   }
 
   // 数字のまとまり(桁区切り・小数点・時刻・日付の区切り)の中の違いを1件にまとめる(字形で比べるページ)
@@ -416,7 +468,7 @@
       const dm = new Uint8Array(uw * uh), a = A.d, b = B.d;
       for (let y = 0; y < uh; y++) for (let x = 0; x < uw; x++) {
         const j = (u[1] + y) * w + u[0] + x; if (cover[j]) continue;
-        const g = 4 * j; if (Math.max(Math.abs(a[g] - b[g]), Math.abs(a[g + 1] - b[g + 1]), Math.abs(a[g + 2] - b[g + 2])) > 40) dm[y * uw + x] = 1;
+        const g = 4 * j; if (exact.m[j] && Math.max(Math.abs(a[g] - b[g]), Math.abs(a[g + 1] - b[g + 1]), Math.abs(a[g + 2] - b[g + 2])) > 40) dm[y * uw + x] = 1;
       }
       const op = PC.morph(dm, uw, uh, 'open', 3, 3); let ax0 = 1e9, ay0 = 1e9, ax1 = -1, ay1 = -1;
       for (let y = 0; y < uh; y++) for (let x = 0; x < uw; x++) if (op[y * uw + x]) { if (x < ax0) ax0 = x; if (x > ax1) ax1 = x; if (y < ay0) ay0 = y; if (y > ay1) ay1 = y; }
@@ -597,10 +649,12 @@
       if (hits.length === 1 && G.filter(x => hitsOf.get(x).includes(hits[0])).length === 1) {
         const r = hits[0]; used.add(r);
         Object.assign(c, { before: r.before, after: r.after, show: r.show, nbox: r.nbox, diff: r.diff, why: c.why || r.why, txt: true });   // txt: 文字データの違いにつながった変化
-        //   注釈PDFのページ: 字形の変化が文字データの違いを大きく含むとき(字形のまとまりが表ごと・枠ごとになったもの)だけ、原稿側の枠も文字データのものにする
-        //   (表の中で文字データの並びが違い、別の行の字に対応づいたときに、正しい字形の枠を動かさないように)
-        const area_ = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]), within_ = (b, o) => b[0] >= o[0] - 2 && b[1] >= o[1] - 2 && b[2] <= o[2] + 2 && b[3] <= o[3] + 2;
-        if (opt.annot) { c.fromText = true; if (c.obox && r.obox && within_(r.obox, c.obox) && area_(c.obox) > 3 * Math.max(1, area_(r.obox))) Object.assign(c, { obox: r.obox, oi: r.oi, nj: r.nj, tag: r.tag }); }
+        // 注釈PDFでは文字データの枠を原稿側にも使う。
+        if (opt.annot) {
+          c.fromText = true;
+          if (ovl(c.obox, r.obox, 0.5 * r.h)) Object.assign(c, { obox: r.obox, oi: r.oi, nj: r.nj, tag: r.tag });
+          else c.diff = { ...c.diff, ob: [c.obox] };
+        }
         if (r.variant) c.variant = true;
         continue;
       }
@@ -614,7 +668,11 @@
     const blind = r => !nt.some(t => ovl(t.box, r.nbox, 0)) && !ot.some(t => ovl(t.box, r.obox, 0));
     const subtle = r => Math.max([...r.before].length, [...r.after].length) <= 2 || r.sub || blind(r);
     //   注釈PDFのページで、字形の変化につながらない小さな違いは、見た目が同じで文字データが違う字(「ー」と「一」など)とする
-    for (const r of out) if (!used.has(r) && (linked.has(r) || (subtle(r) && !r.freeRun))) {
+    const reflow = r => {
+      if (r.before && r.after) return false;
+      return out.some(s => s !== r && !linked.has(s) && r.before === s.after && r.after === s.before);
+    };
+    for (const r of out) if (!used.has(r) && (linked.has(r) || (!r.freeRun && (subtle(r) || (opt.annot && !reflow(r)))))) {
       //   字形の変化につながらない、同じ字数の置き換え(字形のある所)は、見た目が同じで文字データが違う字(「ー」と「一」など)とする
       if (opt.annot && !linked.has(r) && r.before && r.after && [...r.before].length === [...r.after].length && !blind(r)) r.lookAlike = true;
       delete r.h; delete r.sub; r.fromText = true; ch.push(r);
@@ -633,13 +691,14 @@
       }
     }
     //   moved: 文字データで同じ字と対応づいた字のうち、位置が動いた字の [原稿の枠, 成果物の枠](成果物の描画の画素。画像の変化の説明に使う: explainImages)
-    const moved = [];
+    const moved = [], links = new Map();
     for (const b of blocks) for (const o of b.ops) {
       if (o[0] !== '=' && o[0] !== '~') continue;
+      links.set(b.s + o[1], o[2]);
       const ob = px(PC.mapBox(T, At.chars[b.s + o[1]].box)), nb = px(Bc[o[2]].box);
       if (Math.abs(ob[0] - nb[0]) > 1 || Math.abs(ob[1] - nb[1]) > 1) moved.push([ob, nb]);
     }
-    return { stat, At, Bt, T, c0, moved };
+    return { stat, At, Bt, T, c0, moved, links };
   }
   async function scanPage(src, p, nw, nc, step, nref = null, same = false) {
     step('スキャンを読み込み', 0.02); await PC.tick();
@@ -2905,6 +2964,67 @@
     }
     return r;
   }
+  // 直す字の前後で対応が付いた字を境にし、指示を適用した文字列を成果物と比べる。
+  function annotTextCheck(d, a, tgt) {
+    if (!d.tx || !tgt) return null;
+    const { At, Bt, T, c0, links, stat } = d.tx, A = At.chars, B = Bt.chars;
+    const boxOf = b => PC.mapBox(T, b).map((v, k) => PC.S * (v - c0[k % 2]));
+    const near = (b, q) => PC.gap(b, q) <= b[3] - b[1];
+    const key = s => String(s || '').replace(/\s/g, '').normalize('NFC');
+    const needle = key(tgt.place || tgt.drop), want = key(tgt.want);
+    const show = got => got === want ? (want ? '指示どおり（自動確認OK）' : '削除を確認（自動確認OK）') : `指示どおりになっていない（要確認）。指示「${want}」、成果物「${got}」`;
+    if (!needle) {
+      if (!tgt.insert) return null;
+      const hits = a.hit.filter(c => c.fromText && !c.before && c.after).sort((x, y) => x.nbox[1] - y.nbox[1] || x.nbox[0] - y.nbox[0]);
+      return hits.length ? show(key(hits.map(c => c.after).join(''))) : null;
+    }
+    const candidates = [];
+    for (let i = 0; i < A.length; i++) {
+      const first = boxOf(A[i].box);
+      if (!near(first, a.box)) continue;
+      let word = '';
+      for (let j = i; j < A.length && word.length < needle.length; j++) {
+        if (j > i && !near(boxOf(A[j].box), boxOf(A[j - 1].box))) break;
+        word += key(A[j].c);
+        if (!needle.startsWith(word)) break;
+        if (word === needle) {
+          const box = union([first, boxOf(A[j].box)]);
+          const [x, y] = PC.center(box), [ax, ay] = PC.center(a.box);
+          candidates.push({ i, j: j + 1, score: Math.hypot(x - ax, y - ay) });
+        }
+      }
+    }
+    if (!candidates.length) return null;
+    const { i, j } = candidates.sort((a, b) => a.score - b.score)[0];
+    const start = tgt.place && !tgt.beforePlace ? j : i, end = tgt.place ? start : j;
+    const left = links.get(start - 1), right = links.get(end);
+    const sourceBox = union([boxOf(A[i].box), boxOf(A[j - 1].box)]);
+    const leftNear = left != null && near(boxOf(A[start - 1].box), sourceBox);
+    const rightNear = right != null && near(boxOf(A[end].box), sourceBox);
+    if (leftNear && rightNear && left < right) return show(key(B.slice(left + 1, right).map(c => c.c).join('')));
+    if (end > start && A.slice(start, end).every((_, k) => links.has(start + k))) {
+      return show(key(A.slice(start, end).map((_, k) => B[links.get(start + k)].c).join('')));
+    }
+    const hits = a.hit.filter(c => c.fromText && c.tag !== 'layout');
+    if (tgt.place) {
+      const tail = [];
+      for (let k = end; k < A.length && k > 0 && near(boxOf(A[k].box), boxOf(A[k - 1].box)); k++) tail.push(A[k].c);
+      const following = key(tail.join(''));
+      if (hits.length === 1) {
+        const { before, after } = hits[0], gone = key(before), got = key(after);
+        if (gone && following.startsWith(gone) && got.endsWith(gone)) return show(got.slice(0, -gone.length));
+      }
+      const inserted = key(hits.filter(c => !c.before).map(c => c.after).join(''));
+      if (inserted) {
+        // 照合で直後の同じ字まで挿入に入ったら、共通する末尾を外す。
+        if (following && inserted.endsWith(following) && !want.endsWith(following)) return show(inserted.slice(0, -following.length));
+        return show(inserted);
+      }
+    }
+    if (hits.length === 1 && key(hits[0].before) === needle) return show(key(hits[0].after));
+    if (!want && end > start && A.slice(start, end).every((_, k) => stat.get(start + k) === 'd') && !hits.some(c => c.after)) return show('');
+    return null;
+  }
   //   載るはずの文字は、変化の所(ctxOf)かマーカーの所の成果物の文字にあるか。消す字は、マーカーの所に残っていないか
   //   依頼・質問・素材の指定がまじるコメントは、文字があっても自動では決めない(人が判断)
   function noteCheck(d, c, a, ctxOf) {
@@ -3254,7 +3374,10 @@
         if (ps.length) big.push(`${name}の${spans(ps)}ページ目`);
       };
       await check(newDoc, nNew, '成果物'); await check(oldDoc, nOld, '旧版');
-      for (const d of src.docs || []) await check(d, d.numPages, '原稿');
+      for (const part of src.parts || []) {
+        const d = part.pages && src.page(part.start).doc;
+        if (d) await check(d, d.numPages, src.parts.length > 1 ? `原稿「${part.name}」` : '原稿');
+      }
       if (big.length) warn.push(`${big.join('・')}は大きいため、照合中のメモリが上限の目安（${PC.MEM.mb}MB）を超えることがあります（A3見開きまでのページで、上限に収まることを確かめています）`);
     }
     // 1) 原稿の各ページが、成果物のどのページのどの範囲に当たるか
@@ -3327,8 +3450,32 @@
         if (same && (await PC.annotations(it0.doc, it0.i)).length) kind = 'annot';
       }
       let nw = await PC.renderPage(newDoc, pr.q, PC.DPI, false), nc = await PC.textCharsSnapped(newDoc, pr.q, nw);
-      if (pr.crop) {   // 原稿のページが成果物のページの一部(見開きの片側など)に当たる: その部分だけを切り出して比べる
-        const [x0, y0, x1, y1] = pr.crop.map(v => Math.round(v * PC.S));
+      let crop = pr.crop, drawT = pr.T, textT = pr.T;
+      if (kind === 'annot') {
+        const pg = await it0.doc.getPage(it0.i + 1), vp = pg.getViewport({ scale: PC.S });
+        const [a, b, tx, ty, d] = pxM(pr.T);
+        const w = Math.ceil(vp.width - 1e-3), h = Math.ceil(vp.height - 1e-3);
+        const B = await PC.pageText(newDoc, pr.q), A = await PC.pageText(it0.doc, it0.i);
+        const trim = PC.trimOf(B), srcTrim = PC.trimOf(A);
+        const sameFrame = w === nw.w && h === nw.h && (!srcTrim && !trim || srcTrim && trim && srcTrim.every((v, k) => Math.abs(v - trim[k]) <= 1 / PC.S));
+        const t = trim && trim.map(v => v * PC.S);
+        const edge = PC.mapBox(pxM(pr.T), [0, 0, vp.width, vp.height]);
+        // 大きさが同じ仕上がり枠にほぼ重なるときは、その枠を使う。
+        const trimFits = t && Math.abs(t[2] - t[0] - vp.width) <= 1 && Math.abs(t[3] - t[1] - vp.height) <= 1 &&
+          t.every((v, k) => Math.abs(v - edge[k]) <= 4);
+        // ページの端まで2画素以内の伸びなら、平行移動として成果物を切り出す。
+        // 用紙と仕上がりが同じなら、段落の送りをページ全体のずれにしない。
+        if (sameFrame) { drawT = textT = [1, 0, 0, 0, 1]; crop = null; }
+        else if (trimFits || (Math.abs(a - 1) * w + Math.abs(b) * h <= 2 && Math.abs(d - 1) * h + Math.abs(b) * w <= 2)) {
+          const x = Math.round(trimFits ? t[0] : tx), y = Math.round(trimFits ? t[1] : ty);
+          if (x >= 0 && y >= 0 && x + w <= nw.w && y + h <= nw.h) {
+            drawT = [1, 0, x / PC.S, y / PC.S, 1];
+            crop = x || y || w !== nw.w || h !== nw.h ? [x, y, x + w, y + h].map(v => v / PC.S) : null;
+          }
+        }
+      }
+      if (crop) {
+        const [x0, y0, x1, y1] = crop.map(v => Math.round(v * PC.S));
         nw = PC.crop(nw, x0, y0, x1, y1);
         nc = nc.filter(([, b]) => (b[0] + b[2]) / 2 >= x0 && (b[0] + b[2]) / 2 < x1 && (b[1] + b[3]) / 2 >= y0 && (b[1] + b[3]) / 2 < y1).map(([c, b]) => [c, [b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0]]);
       }
@@ -3341,10 +3488,10 @@
         d3.thumbs = { left: await toThumb(d3.left), right: await toThumb(d3.right) }; d3.left = d3.right = null;
         put(d3); continue;
       }
-      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop: pr.crop }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same);
+      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same);
       if (d.kind === 'scan' && d.matched < 40) warn.push(`${p + 1}ページ目は、原稿と成果物の位置がうまく合いません（ページの向きを確かめてください）`);
       step('表示用の画像を作成', 0.96); await PC.tick();
-      d.q = pr.q; d.crop = pr.crop; d.extra = [];
+      d.q = pr.q; d.crop = crop; d.extra = [];
       d.thumbs = { left: await toThumb(d.left), right: await toThumb(d.right), ...(d.base ? { base: await toThumb(d.base) } : {}) }; d.left = d.right = d.base = null;
       put(d);
     }
@@ -3411,19 +3558,37 @@
     const pname = q => { const n = PC.pageOf(newDoc.parts, q); return n ? `${newDoc.parts.length > 1 ? n.name + ' ' : ''}${n.page}ページ` : `${q + 1}ページ`; };   // 成果物のページの名前(ファイルが複数なら名前も)
     const JF = PC.jcheck(JP, TK, pname).sort((a, b) => a.q - b.q);
     if (PC.tokenizerRelease) PC.tokenizerRelease();
-    for (const x of JF) {   // 成果物のページの順に(「成果物だけ」のページもこの順に足す)
-      const c = PC.center(x.box), ds = P.filter(d => d.q === x.q && d.kind !== 'none');
-      let d = ds.find(d => d.crop && c[0] >= d.crop[0] && c[0] <= d.crop[2] && c[1] >= d.crop[1] && c[1] <= d.crop[3]) || ds.find(d => !d.crop);
-      if (!d) {
-        d = P.find(e => e.kind === 'newonly' && e.q === x.q);
-        if (!d) {
-          const img = await PC.renderPage(newDoc, x.q, PC.DPI, false);
-          d = { kind: 'newonly', q: x.q, src: null, label: null, ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: null, right: NQ.has(x.q) ? NQ.get(x.q).thumb : await toThumb(img) } };
-          P.push(d);
-        }
-      }
+    const findingPage = async (q, box) => {
+      const ds = P.filter(d => d.q === q && d.kind !== 'none');
+      const cover = ds.find(d => d.crop && !PC.outside(d.crop, box)) || ds.find(d => !d.crop);
+      if (cover) return cover;
+      const th = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
+      const d = { kind: 'newonly', q, src: null, label: null, ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: null, right: th } };
+      P.push(d);
+      return d;
+    };
+    for (const x of JF) {
+      const d = await findingPage(x.q, x.box);
       const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
       (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
+    }
+
+    // 原稿が仕上がりまでのとき、切り出しの外にある成果物のページ情報は全ページの画像で示す。
+    for (const { q, B } of JP) {
+      const trim = PC.trimOf(B);
+      if (!trim) continue;
+      const d = P.find(d => d.q === q && d.kind === 'annot' && d.crop && d.crop.every((v, k) => Math.abs(v - trim[k]) <= 1 / PC.S));
+      if (!d) continue;
+      const info = new Map();
+      for (const c of B.chars) if (PC.outside(d.crop, c.box) && PC.outside(trim, c.box)) {
+        if (!info.has(c.it)) info.set(c.it, []);
+        info.get(c.it).push(c);
+      }
+      for (const cs of info.values()) {
+        const box = union(cs.map(c => c.box)), d0 = await findingPage(q, box);
+        const o = d0.crop || [0, 0], b = box.map((v, k) => (v - o[k % 2]) * PC.S), show = cs.map(c => c.c).join('');
+        d0.ch.push({ kind: 'text', tag: 'insert', oi: [0, 0], nj: [0, 0], obox: b, nbox: b, before: '', after: show, show, pageInfo: true });
+      }
     }
 
     if (window.__pcDebug) PC._last = P;   // 自動テストでの調査用
@@ -3451,18 +3616,25 @@
           else if (c.kind === 'text' && a.kind === 'insert') { const [lo, hi] = a.span || [a.at - 1, a.at + 1]; m = (lo <= c.oi[0] && c.oi[0] <= hi) || (lo <= c.oi[1] && c.oi[1] <= hi); }
           else if (c.kind !== 'text' && a.kind === 'image') m = ov(c.obox, a.box, 5);
           else if (c.kind === 'text' && a.kind === 'image' && d.kind === 'annot' && (c.fromText || (!c.before && !c.after))) m = nearA(a, c);   // 画像の上のマーカー: 字の入れ替え・文字のない字形の変化
-          else if (a.kind === 'area' && c.tag !== 'layout') m = nearA(a, c);
+          else if (a.kind === 'area' && (c.tag !== 'layout' || /改行|追い?込|段落/.test(a.note || ''))) {
+            if (!a.object) m = nearA(a, c);
+            else if (c.kind !== 'text') m = [c.obox, c.nbox].some(b => b && ov(a.box, b));
+            else {
+              const boxes = c.before ? (c.diff?.ob?.length ? c.diff.ob : [c.obox]) : [c.obox, c.nbox];
+              m = boxes.some(b => b && cen(b)[0] >= a.box[0] && cen(b)[0] <= a.box[2] && ov(a.box, b));
+            }
+          }
           //   指示の所の描画がまったく同じ(a.still)なら、その指示はその所では反映されていない。文字データの裏づけのない変化は結びつけない
           if (m && a.still && !c.fromText && !c.txt) m = false;
           if (m && a.stillIn && c.kind !== 'text') m = false;
-          if (m && a.printedLike) { a.hit.push(c); continue; }
+          if (m && (a.printedLike || KEEP.test(a.note || ''))) { a.hit.push(c); continue; }
           if (m) { c.status = c.kind === 'text' ? 'A' : 'A_IMG'; c.anchor = a; c.anchors.push(a); a.hit.push(c); }
         }
         //   注釈PDFのページは、当たった指示ごとに1件にする(近い順)。紙のスキャンは、1つの赤字が丸囲み・引き出し線などに分かれるので、これまでどおり1件
         if (d.kind !== 'annot') c.anchors = c.anchor ? [c.anchor] : [];
         else if (c.anchors.length > 1) {
           c.anchors.sort((x, y) => dist(x, c) - dist(y, c));
-          const seen = new Set(); c.anchors = c.anchors.filter(a => { const k = String(a.note || '').replace(/\s/g, ''); if (seen.has(k)) return false; seen.add(k); return true; });   // 同じ文の指示は1件
+          const seen = new Set(); c.anchors = c.anchors.filter(a => { const k = String(a.note || '').replace(/\s/g, ''); if (a.object) return true; if (seen.has(k)) return false; seen.add(k); return true; });   // 同じ文の指示は1件
           c.anchor = c.anchors[0];
         }
       }
@@ -3619,15 +3791,23 @@
         const f = add(p + 1, 'J', x.nbox, x.show, '', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, level: x.level, j: { kind: x.kind, sub: x.sub, want: x.want, msg: x.msg, ctx: x.ctx, count: x.count || 0 }, moreNboxes: x.more, pnboxes: [x.nbox] });
       }
+      const shownObjects = new Set();
       for (const c of [...d.ch, ...d.im]) for (const a0 of (c.anchors && c.anchors.length ? c.anchors : [c.anchor || null])) {
-        const st = c.hw ? 'H' : c.status || (c.kind === 'text' ? (c.look === 'color' ? 'C3' : c.variant ? 'V' : c.lookAlike ? 'E' : 'C2') : 'C3'), a = a0 || {};
+        const st = c.hw ? 'H' : c.status || (c.kind === 'text' ? (c.look === 'color' || c.picture ? 'C3' : c.variant ? 'V' : c.lookAlike ? 'E' : 'C2') : 'C3'), a = a0 || {};
+        if (a.object && shownObjects.has(a)) continue;
+        if (a.object) shownObjects.add(a);
+        const tgt0 = d.kind === 'annot' && !a.thread && a.note ? PC.instrTarget(a.note) : null;
+        const imageNote = d.kind === 'annot' && a.note && !tgt0 && (PC.imageInstr(a.note) || /https?:\/\//i.test(a.note));
+        const verified = tgt0 && !KEEP.test(a.note) ? annotTextCheck(d, a, tgt0) : null;
         let chk = '', wantUsed = '', sure = false;   // sure: 置き換わった字そのものが指示の字と同じと確かめた
         if (a.note && c.kind === 'text' && c.tag === 'layout') {   // 改行・追い込みの指示: 段落の始まりが指示どおりに変わったか
           const t = a.note.replace(/\s/g, '');
           if (/改行|改段|段落/.test(t)) chk = (c.show || '').includes('追加') ? '改行を確認（自動確認OK）' : '改行の指示どおりになっていない可能性（要確認）';
           else if (/追い込|追込|改行トル|改行なし/.test(t)) chk = (c.show || '').includes('解除') ? '追い込みを確認（自動確認OK）' : '追い込みの指示どおりになっていない可能性（要確認）';
         }
-        if (a.note && c.kind === 'text' && c.tag !== 'layout' && a.thread) chk = 'コメントのやり取り（人が判断）';   // 返信のあるコメントは、やり取りの結果を人が読む
+        if (imageNote) chk = '画像の指示（人が確認）';
+        else if (verified) { chk = verified; sure = true; }
+        else if (a.note && c.kind === 'text' && c.tag !== 'layout' && a.thread) chk = 'コメントのやり取り（人が判断）';   // 返信のあるコメントは、やり取りの結果を人が読む
         else if (a.note && c.kind === 'text' && c.tag !== 'layout') {   // 指示文(注釈のコメント)が、修正後の該当箇所の前後にあるか
           // 「目指し（以下同様）」のような添え書きは外す(指示文全体がかっこ書きなら外さない)
           const strip = a.note.replace(/[（(][^）)]*(以下同様|全体|ママ|イキ|トル|同様)[^）)]*[）)]/g, '').replace(/\s/g, '');
@@ -3637,7 +3817,11 @@
           //   素材の指定や質問がまじるコメントは、書式の指示として調べず、人が判断する(「もっと大きくできますか？」など)
           const P_ = d.kind === 'annot' && !tgt ? noteParts(a.note) : null;
           if (P_ && !P_.drop.length && (P_.file.length || P_.ask.some(t => /[？?]|でしょうか|ますか|可能/.test(t)))) chk = '指示の内容を確認（人が判断）';
-          else if (tgt && tgt.want) { wantUsed = tgt.want; chk = ctxOf(tgt.want).includes(tgt.want) ? '指示文が修正後にある（自動確認OK）' : '指示文が修正後に見当たらない（要確認）'; }
+          else if (tgt && tgt.want) {
+            wantUsed = tgt.want;
+            const found = ctxOf(tgt.want);
+            chk = found.includes(tgt.want) ? '指示文が修正後にある（自動確認OK）' : `指示文が修正後に見当たらない（要確認）。指示「${tgt.want}」、成果物「${c.after || found}」`;
+          }
           else if (tgt && tgt.drop) chk = c.tag === 'delete' || !c.after || !ctxOf(tgt.drop).includes(tgt.drop) ? '削除を確認（自動確認OK）' : '削除されていない可能性（要確認）';
           else if (/太字|細字|書体|ゴシック|明朝|イタリック|斜体|色|サイズ|大きく|小さく|字下げ|改行|追い込み|写真|差し?替/.test(want) || /^(赤|青|緑|黒|白|朱|紫|ピンク|オレンジ|黄)(色|字)?(に|で)?(する|して)?$/.test(want)) {
             // 同じ指示に結びついた変化(行の折り返しなどで分かれる)のどれかで指示どおりの見た目になっていれば、指示どおりとする
@@ -3648,16 +3832,21 @@
           else if (/^(トル|トルツメ|トルママ|削除)$/.test(want)) chk = c.tag === 'delete' || !c.after ? '削除を確認（自動確認OK）' : '削除されていない可能性（要確認）';
           else { const r = noteCheck(d, c, a, ctxOf); chk = r.chk; wantUsed = r.want || ''; sure = !!r.sure; }
         }
-        add(p + 1, st, c.obox, c.show + (c.look === 'color' ? '（色のみ）' : ''), a.how || c.why || '', a.note || '', chk, c.nbox);
+        add(p + 1, st, c.obox, c.show + (c.look === 'color' ? '（色のみ）' : ''), a.how || c.why || '', a.note || '', chk, c.nbox || (d.kind === 'annot' ? c.obox : null));
         const f = F[F.length - 1];
         // 指示どおりかを自動で判定できたもの(1字だけの指示は、変わった字がその字そのものでなければ、たまたまある字と見分けられないので人が確認)
-        if (st === 'A' && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
+        if ((st === 'A' || verified) && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
         if (a0) Object.defineProperty(f, 'anchorRef', { value: a0, enumerable: false });
         if (c.textSame && !a0) f.textSame = true;   // 文字データに違いのない字形の変化(字形のまとまり方・位置が変わっただけ。参考)
         if (c.diff) Object.assign(f, { segs: c.diff.segs, same: c.diff.same, pboxes: c.diff.ob, pnboxes: c.diff.nb });
+        if (a.object && a.hit.length > 1) {
+          f.moreBoxes = a.hit.filter(x => x !== c).map(x => x.obox).filter(Boolean);
+          f.moreNboxes = a.hit.filter(x => x !== c).map(x => x.nbox).filter(Boolean);
+        }
         if (c.tag === 'layout') f.kind = 'layout';
         if (c.kind !== 'text') f.kind = 'image';
         if (c.look === 'color') f.color = true;
+        if (c.pageInfo) Object.assign(f, { newOnly: true, onNew: true });
         if (d.kind === 'scan') f.scan = true;
       }
       const done = new Set(d.an.filter(a => a.hit.length).map(a => a.stroke)), f0 = F.length;
@@ -3667,6 +3856,15 @@
         if (keep && a.hit.length) { add(p + 1, 'C2', a.box, 'ママ／イキの指示なのに変更あり', a.how, a.note); continue; }
         if (keep) { add(p + 1, 'M', a.box, textIn(d.oc, a.box), a.how, a.note, '', mapBox(d, a.box)); continue; }
         if (a.hit.length) continue;
+        if (d.kind === 'annot' && a.note && !a.thread) {
+          const tgt = PC.instrTarget(a.note), chk = annotTextCheck(d, a, tgt);
+          if (chk || (!tgt && (PC.imageInstr(a.note) || /https?:\/\//i.test(a.note)))) {
+            const f = add(p + 1, 'K', a.box, a.under || textIn(d.oc, a.box), a.how, a.note, chk || '画像の指示（人が確認）', a.box);
+            if (chk) f.auto = autoOf(chk);
+            Object.defineProperty(f, 'anchorRef', { value: a, enumerable: false });
+            continue;
+          }
+        }
         //   返信のあるコメント・返事やお礼・質問だけのコメントは、変化がなくても「直っていない」とせず、人が判断する項目にする
         if (a.note && (a.kind === 'area' || a.how === 'マーカー(注釈)' || a.how === '付箋(注釈)')) {
           const P_ = noteParts(a.note), talk = a.thread || (!P_.text.length && !P_.drop.length && !P_.file.length && (P_.reply.length + P_.ask.length > 0) && P_.ask.every(t => /[？?]|でしょうか|ますか|可能/.test(t)));
@@ -3735,7 +3933,7 @@
         const op = OLD.pairs.findIndex(x => x.q === d.q && x.same && x.T && inCrop(x));
         if (op >= 0) return { old: op, M: pxM(OLD.pairs[op].Tr || OLD.pairs[op].T, o0) };   // 求め直した位置合わせ(Tr)があればそれ
       }
-      return ['annot', 'scan', 'scan3'].includes(d.kind) && d.thumbs && d.thumbs.left ? { src: true } : null;
+      return ['annot', 'scan', 'scan3'].includes(d.kind) && d.thumbs && d.thumbs.left ? { src: true, ...(d.flipM ? { M: d.flipM } : {}) } : null;
     };
     //   注釈の違いを出したページは、成果物の画像を注釈を描いたものにする(注釈の項目の枠の所に、注釈が見えるように)
     if (AR && AR.showNew.size) {
@@ -3760,7 +3958,7 @@
       if (!trims.has(pg.q)) trims.set(pg.q, PC.trimOf(JP[pg.q] ? JP[pg.q].B : await PC.pageText(newDoc, pg.q)));   // JP: 成果物の全ページの文字データ
       const t = trims.get(pg.q), o0 = pg.crop ? [pg.crop[0], pg.crop[1]] : [0, 0];
       if (!t) continue;
-      const bs = f.pnboxes && f.pnboxes.length ? f.pnboxes : [f.nbox];
+      const bs = [...(f.pnboxes && f.pnboxes.length ? f.pnboxes : [f.nbox]), ...(f.moreNboxes || [])];
       if (bs.every(b => b && PC.outside(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
     }
     // 旧版のページの表示用の画像(旧版から変わった所の項目と、パタパタ表示で使うものだけ)

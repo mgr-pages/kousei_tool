@@ -818,7 +818,7 @@
     [new RegExp(`^${QT}を?(?:→|⇒|->|＞|>)${QT}`), m => ({ drop: m[1], want: m[2] })],
     [new RegExp(`^${QT}を${QT}に(?:変更|修正|訂正|差し?替え?|直す|直して)?`), m => ({ drop: m[1], want: m[2] })],
     [new RegExp(`^(?:→|⇒)?${QT}に(?:変更|修正|訂正|差し?替え?|統一|直す|直して)`), m => ({ want: m[1] })],
-    [new RegExp(`^${QT}を?(?:追加|追記|挿入|入れる|入れて|加える|加えて)`), m => ({ want: m[1] })],
+    [new RegExp(`^${QT}を?(?:追加|追記|挿入|入レ|入れる|入れて|加える|加えて)`), m => ({ want: m[1], insert: true })],
     [new RegExp(`^${QT}を?(?:トル|削除|取る|取って|カット|不要)`), m => ({ drop: m[1] })],
     [/^([^→⇒]{1,30}?)(?:→|⇒|->)([^→⇒]{1,30})$/, m => ({ drop: m[1], want: m[2] })],
     [new RegExp(`^(.{1,30})を(.{1,30}?)に(?:変更|修正|訂正|差し?替え?)${DO}`), m => ({ drop: m[1], want: m[2] })],
@@ -828,13 +828,24 @@
   ];
   //   書式・レイアウトの言葉(「太字に変更」の「太字」は、成果物に載る文字ではない)
   PC.LAYOUT_WORD = /太字|細字|書体|ゴシック|明朝|イタリック|斜体|色|サイズ|大きく|小さく|字下げ|改行|追い込み|揃え|そろえ|センター|中央|左寄せ|右寄せ|行間|字間|詰め|アキ|空き|位置|移動|写真|画像|図|トリミング|ルビ|下線|囲み|網/;
+  PC.imageInstr = s => /[QＱ][RＲ](?:コード)?/i.test(s) && /差し?替|入れ替|変更|更新|貼り|差替|交換/.test(s);
   PC.instrTarget = s => {
-    const t = String(s || '').replace(/[（(][^）)]*(以下同様|全体|同様)[^）)]*[）)]/g, '').replace(/\s+/g, '');
+    let t = String(s || '').replace(/[（(][^）)]*(以下同様|全体|同様)[^）)]*[）)]/g, '').replace(/\s+/g, '');
+    const hint = t.match(/^[（(]([^）)]+?)(?:の)?(?:あと|後|前)(?:に)?[）)]/);
+    if (hint) t = t.slice(hint[0].length);
+    const textURL = /表示|表記|印字|文字|本文|文中|リンク先の表記/.test(t.replace(/https?:[^」』"”\s]+/gi, ''));
+    const qr = PC.imageInstr(t), url = /https?:\/\//i.test(t);
+    if (qr && !textURL) return null;
     for (const [re, f] of INSTR_RULES) {
       const m = t.match(re);
       if (!m) continue;
       const r = f(m), quoted = re.source.startsWith('^' + QT) || re.source.startsWith('^(?:→|⇒)?' + QT);
+      if (url && !textURL && !(quoted && r.want && r.drop)) return null;
       if (!quoted && [r.want, r.drop].some(x => x && (PC.LAYOUT_WORD.test(x) || /^(赤|青|黒|白|緑|黄|ピンク|オレンジ|グレー|紺|金|銀)[色字]?$/.test(x)))) return null;
+      if (hint && r.insert) {
+        r.place = hint[1].replace(/^[「『]|[」』]$/g, '');
+        r.beforePlace = /前(?:に)?[）)]$/.test(hint[0]);
+      }
       return r;
     }
     return null;

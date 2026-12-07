@@ -110,12 +110,30 @@ PC.morph = (m, w, h, op, kw, kh) => {
 //   tol: どれかの色の差がこれを超えたら「違う」(目に見えない程度の差は違いとしない)
 //   返り値: null(大きさが違う)。{ m: 違う画素=1, count: その数, same: 違う画素のまわり2画素を除いた「確かに同じ」画素=1,
 //           has(box, margin): 枠(margin 画素広げる)の中に違う画素があるか }
-PC.pixelDiff = (a, b, tol = 8) => {
+PC.pixelDiff = (a, b, tol = 8, radius = 0) => {
   if (!a || !b || a.w !== b.w || a.h !== b.h) return null;
   const w = a.w, h = a.h, n = w * h, m = new Uint8Array(n), da = a.d, db = b.d;
+  // ふちの揺れを許すときは、相手の近傍の色の範囲も見る。
+  const outside = (p, q, i) => {
+    const x = i % w, y = Math.floor(i / w), at = i * 4;
+    for (let c = 0; c < 3; c++) {
+      let lo = 255, hi = 0;
+      for (let yy = Math.max(0, y - radius); yy <= Math.min(h - 1, y + radius); yy++) {
+        for (let xx = Math.max(0, x - radius); xx <= Math.min(w - 1, x + radius); xx++) {
+          const v = q[4 * (yy * w + xx) + c];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+      if (p[at + c] < lo - tol || p[at + c] > hi + tol) return true;
+    }
+    return false;
+  };
   let count = 0;
   for (let i = 0, j = 0; i < n; i++, j += 4) {
-    if (Math.abs(da[j] - db[j]) > tol || Math.abs(da[j + 1] - db[j + 1]) > tol || Math.abs(da[j + 2] - db[j + 2]) > tol) { m[i] = 1; count++; }
+    if (Math.abs(da[j] - db[j]) > tol || Math.abs(da[j + 1] - db[j + 1]) > tol || Math.abs(da[j + 2] - db[j + 2]) > tol) {
+      if (!radius || outside(da, db, i) || outside(db, da, i)) { m[i] = 1; count++; }
+    }
   }
   //   枠の中の違う画素の数を、すぐ求められるようにする(左上からの合計)
   const W1 = w + 1, sum = new Int32Array(W1 * (h + 1));
