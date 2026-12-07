@@ -210,5 +210,17 @@ annot_status=$?
 # 各照合で記録した見込みと実測を比べる(照合のやり直しはしない)。
 python3 test/timeest/check.py "$OUT"
 time_status=$?
+
+# 段階Bの回帰試験は全件実行し、失敗した試験の名前を表示する。
+stage_b_ok=0
+for script in test/annotvar/boundaries.cjs test/annotvar/scale.cjs test/coverage/check.cjs test/mergevar/occurrences.cjs test/textvar/lines.cjs; do
+  if output=$(node "$script" 2>&1); then
+    stage_b_ok=$((stage_b_ok + 1))
+  else
+    printf '%s\n%s\n' "$script" "$output" >&2
+  fi
+done
+printf '段階Bの試験: %s/5 OK\n' "$stage_b_ok"
+if [ "$stage_b_ok" -ne 5 ]; then exit 1; fi
 if [ "$annot_status" -ne 0 ]; then exit "$annot_status"; fi
 exit "$time_status"

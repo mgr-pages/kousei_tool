@@ -64,14 +64,12 @@
     const tr = PC.trimOf(B), s = [], at = [], bnd = [], soft = [];
     let prev = null, gap = false, ns = null;
     B.chars.forEach((c, j) => {
-      if (c.ocr || (tr && PC.outside(tr, c.box))) return;
+      if (c.ocr || (tr && PC.outsideTrim(tr, c.box))) return;
       if (!c.c.trim()) { gap = true; prev = c; return; }   // 空白の字(全角の空白など)のあとは語の切れ目
-      const b = c.box, h = Math.max(1, b[3] - b[1]);
-      const cut = !prev || gap || c.sp || c.brk || Math.abs((b[1] + b[3]) - (prev.box[1] + prev.box[3])) / 2 > 0.5 * h || b[0] - prev.box[2] > 0.3 * h || prev.box[0] - b[2] > 0.3 * h;
-      //   (字の枠は描いた字の形に合わせてあり、字によっては小さくつぶれるため、同じ行かどうかと語の間の幅は、文字列(item)の枠で見る)
-      const ib = B.items[c.it] && B.items[c.it].box, nb = ns && B.items[ns.it] && B.items[ns.it].box, ih = ib ? Math.max(1, ib[3] - ib[1]) : h;
-      const same = !!ns && (c.it === ns.it || (!!ib && !!nb && Math.abs((ib[1] + ib[3]) - (nb[1] + nb[3])) / 2 <= 0.3 * ih));
-      const sft = cut && same && !c.brk && b[0] - ns.box[2] >= -0.1 * ih && b[0] - ns.box[2] <= 0.8 * ih;
+      const flow = ns && PC.textFlow(B.items[ns.it], B.items[c.it], ns, c);
+      const cut = !prev || gap || flow.word;
+      // 同じ行で字の大きさ1つ分より狭い空きは欄の境界にしない。
+      const sft = cut && flow && flow.same && !flow.field && flow.gap >= 0;
       let first = true;   // 字の並びの位置は UTF-16 の単位で数える(indexOf の位置とそろえる。「𠮷」のような字があっても位置がずれない)
       for (const ch of low(c.c)) if (ch.trim()) for (let u = 0; u < ch.length; u++) { s.push(ch[u]); at.push(j); bnd.push(first && cut); soft.push(first && sft); first = false; }
       prev = c; gap = false; ns = c;
@@ -109,12 +107,12 @@
   // 字の行(仕上がりの内側)。1字ずつ置かれた縦組みの字は、1字ずつの行になる
   //   高さは文字列(item)の枠で見る(字の枠は描いた字の形に合わせて縮めてあり、「h」「a」「.」で高さが違うため)
   function linesOf(P) {
-    const B = P.B, yb = j => B.items[B.chars[j].it].box, js = [...new Set(P.at)].sort((a, b) => { const p = yb(a), q = yb(b); return (p[1] + p[3]) - (q[1] + q[3]) || B.chars[a].box[0] - B.chars[b].box[0]; }), out = [];
+    const B = P.B, item = j => B.items[B.chars[j].it], yb = j => item(j).box, js = [...new Set(P.at)].sort((a, b) => { const p = yb(a), q = yb(b); return (p[1] + p[3]) - (q[1] + q[3]) || B.chars[a].box[0] - B.chars[b].box[0]; }), out = [];
     for (const j of js) {
       const ib = yb(j), b = [B.chars[j].box[0], ib[1], B.chars[j].box[2], ib[3]], h = Math.max(1, b[3] - b[1]), cy = (b[1] + b[3]) / 2;
-      const ln = out.find(l => Math.abs(l.cy - cy) < 0.5 * Math.min(h, l.h) && b[0] - l.x1 < 3 * h && l.x0 - b[2] < 3 * h);
+      const ln = out.find(l => PC.sameTextLine(l.item, item(j)) && b[0] - l.x1 < Math.max(l.item.size, item(j).size) && l.x0 - b[2] < Math.max(l.item.size, item(j).size));
       if (ln) { ln.js.push(j); ln.x0 = Math.min(ln.x0, b[0]); ln.x1 = Math.max(ln.x1, b[2]); }
-      else out.push({ js: [j], cy, h, x0: b[0], x1: b[2] });
+      else out.push({ js: [j], cy, h, x0: b[0], x1: b[2], item: item(j) });
     }
     return out;
   }
@@ -148,7 +146,7 @@
     const steps = cs.slice(1).map((b, k) => cy(b) - cy(cs[k]));
     if (steps.some(d => d < 0.6 * W || d > 2.5 * W)) return null;   // 1字ずつ上から下へ並ぶ
     const step = steps.slice().sort((a, b) => a - b)[steps.length >> 1];
-    const free = []; B.chars.forEach((c, j) => { const b = c.box; if (!P.mark[j] && !c.ocr && c.c.trim() && !(P.tr && PC.outside(P.tr, b)) && Math.abs(cx(b) - x0) <= 0.3 * W && sz(b) >= 0.25 * W && sz(b) <= 1.5 * W) free.push(j); });
+    const free = []; B.chars.forEach((c, j) => { const b = c.box; if (!P.mark[j] && !c.ocr && c.c.trim() && !(P.tr && PC.outsideTrim(P.tr, b)) && Math.abs(cx(b) - x0) <= 0.3 * W && sz(b) >= 0.25 * W && sz(b) <= 1.5 * W) free.push(j); });
     const walk = (y, dir) => { const out = []; for (let k = 0; k < 8; k++) { const t = y + dir * step, j = free.find(j => !out.includes(j) && Math.abs(cy(B.chars[j].box) - t) <= 0.35 * step); if (j == null) break; out.push(j); y = cy(B.chars[j].box); } return out; };
     return { up: walk(cy(cs[0]), -1).reverse(), down: walk(cy(cs[cs.length - 1]), 1) };
   }
@@ -458,9 +456,37 @@
       const got = new Set(G.filter(g => g.t === t).map(g => g.r)), rest = t.recs.filter(r => !got.has(r));
       if (rest.length && got.size >= 0.5 * t.recs.length) missing.push({ t, rows: rest });
     }
-    //   列ごとの数え切り(結果のお知らせに出す): 値のある行の数・成果物に値が見つかった行の数・載る列とみなしたか
-    const cols = [...byCol].map(([k, v]) => ({ t: v.t, label: v.label, n: v.rs.size, hit: v.hit.size, printed: printed.has(k) }));
-    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
+    // 元の表から列を数える。1字の値や見出しのない列も、照合候補から外したことが分かるようにする。
+    const cols = [], placeholders = [];
+    for (const t of new Set(G.map(g => g.t))) for (let c = 0; c < t.sheet.cols.length; c++) {
+      const label = t.label(c) || `${t.sheet.cols[c]}列`;
+      const gs = G.filter(g => g.t === t && String(g.r.row.cells[c] ?? '').trim());
+      const key = t.sheet.name + ':' + c, v = byCol.get(key), hit = v?.hit.size || 0;
+      if (!gs.length || printed.has(key)) continue;
+      const example = String(gs[0].r.row.cells[c]).trim();
+      let reason = !v ? '候補外' : hit ? '紙面で見つからない行が多い' : '紙面で見つからない';
+      // 見出しに続く値が同じ位置にあり、各行の元の値と合わないときは、列の値を差し込み忘れた可能性がある。
+      // 見出しが確認できない共通の文字は、どの列か分からないので列のお知らせにとどめる。
+      const title = nz(label), hits = [];
+      if (!hit && title && t.fieldCols.includes(c)) for (const g of gs) {
+        const row = [];
+        for (const P of g.pages) for (const h of findAtom(P, { k: title })) {
+          const head = charsOf(P, h), ln = P.slotOf.get(head[0]);
+          if (!ln || P.multi || ln.js[0] !== head[0] || !head.every(j => P.slotOf.get(j) === ln)) continue;
+          const js = ord(P, ln.js.filter(j => !head.includes(j)));
+          const show = txt(P, js).replace(/^[：:＝=]+/, '').trim();
+          if (show) row.push({ P, ln, js, show });
+        }
+        if (row.length === 1) hits.push(row[0]);
+      }
+      if (hits.length === gs.length && hits.length >= 2 && hits.every(x => nz(x.show) === nz(hits[0].show) && sameSlot(x.ln, hits[0].ln))
+        && gs.every(g => nz(g.r.row.cells[c]) !== nz(hits[0].show))) {
+        reason = '全件不一致';
+        placeholders.push({ t, label, example, hits });
+      }
+      cols.push({ t, label, example, n: gs.length, hit, reason, printed: false });
+    }
+    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, placeholders, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
   };
   PC.mergeBox = boxOfJs;
 })();

@@ -18,8 +18,10 @@
   PC.center = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
   PC.gap = (a, b) => Math.hypot(Math.max(0, a[0] - b[2], b[0] - a[2]), Math.max(0, a[1] - b[3], b[1] - a[3]));   // 枠どうしのすき間
   // 仕上がりの範囲(TrimBox。ページの外枠と同じなら外はないので null)と、枠の中心が仕上がりの外か
-  PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 1 || t[1] > 1 || t[2] < B.w - 1 || t[3] < B.h - 1) ? t : null; };
+  PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 0 || t[1] > 0 || t[2] < B.w || t[3] < B.h) ? t : null; };
   PC.outside = (t, b) => { const [x, y] = PC.center(b); return x < t[0] || x > t[2] || y < t[1] || y > t[3]; };
+  // 断裁線に触れるだけの枠は外側。字や図の一部でも印刷面に入る枠は残す。
+  PC.outsideTrim = (t, b) => b[2] <= t[0] || b[0] >= t[2] || b[3] <= t[1] || b[1] >= t[3];
 
   // ---- 字の書かれた位置: 描画の命令(文字を書く命令と、書く位置・書体・字の大きさ・字間・語間・長体・ベースラインの上下)から、字ごとの左右の位置を求める ----
   //   ページの文字データ(pdf.js の getTextContent)には文字列ごとの位置と幅しかなく、字の位置をその幅から割り振ると、欧文の字ごとの幅の違い・
@@ -201,10 +203,11 @@
     // 仕上がりの範囲(trim)・裁ち落としの範囲(bleed)。PDFに書かれていなければ null
     const bx = page.pcBoxes, vr = r => { const p = vp.convertToViewportRectangle(r); return [Math.min(p[0], p[2]), Math.min(p[1], p[3]), Math.max(p[0], p[2]), Math.max(p[1], p[3])]; };
     const trim = bx && bx.TrimBox ? vr(bx.TrimBox) : null, bleed = bx && bx.BleedBox ? vr(bx.BleedBox) : null;
+    const trimUnreadable = bx?.TrimBox === null;
     //   字の並びは、PDFの中に書かれた順がばらばらのページだけ、字の位置から読む順に並べ直す(layout.js の PC.readingOrder)
-    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items, chars, rotate: vp.rotation });
+    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, trimUnreadable, bleed, items, chars, rotate: vp.rotation });
     const map = []; let n = 0; drop.forEach((x, k) => { map[k] = x ? -1 : n++; });
-    return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })), rotate: vp.rotation });
+    return PC.readingOrder({ w: vp.width, h: vp.height, trim, trimUnreadable, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })), rotate: vp.rotation });
   };
 
   // ---- 字の枠を、描画した画像の字の形(インク)に合わせる(表示の枠がずれないように) ----
@@ -309,26 +312,15 @@
   //   同じ行でも全角の空白や1字分以上のすき間がある所(「締切日　2027年…」のような見出しと中身)は切る(デザインで別々に配置されることが多いため)
   //   返り値: [[開始, 終了), ...]。大きすぎるまとまりは maxLen 字ごとに切る
   PC.blocksOf = (cs, items, maxLen = 400) => {
-    //   (字の並びは、layout.js の PC.readingOrder で読む順にしてある(書いた順がばらばらのページだけ並べ直す)。その段落(rpara)では切らない: PC.readingOrder の行のかけらは、
-    //   表の1行を書いた順に続けて書いたものを1つにする(行の中の読む順を保つため)ので、表の行どうしが「次の行」で1つの段落になる。それで切ると、
-    //   行の終わりの欄と次の行の始めの欄が1つのまとまりになり、欄を単位に探すチェック(品番と価格の組など)が崩れる(価格・計算のチェックの試験で
-    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の下がる量・間・左右の余裕は
-    //   段落と同じ数。字の大きさの比と、互いにいちばん近いことは見ない))
+    // 読む順と行・欄の境界は layout.js が決める。まとまりは同じ欄か、左右が重なる次の行へつなぐ。
     const out = []; let s = 0, bx = null;
     for (let k = 0; k < cs.length; k++) {
       if (k > s) {
-        const p = items[cs[k - 1].it], q = items[cs[k].it], size = Math.min(p.size, q.size), a = cs[k - 1].box, b = cs[k].box;
-        const spaced = cs[k].brk || (!p.vert && !q.vert && Math.abs((a[1] + a[3]) - (b[1] + b[3])) / 2 < 0.5 * size && b[0] - a[2] >= 0.9 * size);
-        let cont = cs[k - 1].it === cs[k].it && !spaced;
-        if (!cont && !p.vert && !q.vert) {
-          const sameLine = !spaced && Math.abs((p.box[1] + p.box[3]) - (q.box[1] + q.box[3])) / 2 < 0.6 * size && q.box[0] > p.box[0] - size && q.box[0] - p.box[2] < 3 * size;
-          const nextLine = q.box[1] >= p.box[1] + 0.3 * size && q.box[1] - p.box[3] < 1.5 * size && q.box[0] < bx[2] + size && q.box[2] > bx[0] - size;
-          cont = sameLine || nextLine;
-        } else if (!cont && p.vert && q.vert) {
-          const sameCol = Math.abs((p.box[0] + p.box[2]) - (q.box[0] + q.box[2])) / 2 < 0.6 * size && q.box[1] > p.box[1] - size && q.box[1] - p.box[3] < 3 * size;
-          const nextCol = q.box[2] <= p.box[2] - 0.3 * size && p.box[0] - q.box[2] < 1.5 * size && q.box[1] < bx[3] + size && q.box[3] > bx[1] - size;
-          cont = sameCol || nextCol;
-        }
+        const prev = cs[k - 1], curr = cs[k], p = items[prev.it], q = items[curr.it];
+        const flow = PC.textFlow(p, q, prev, curr);
+        const overlap = q.vert ? q.box[1] > p.box[1] - flow.size : q.box[0] > p.box[0] - flow.size;
+        const cont = flow.same ? !flow.field && (p === q || overlap)
+          : !curr.brk && !!p.vert === !!q.vert && PC.nextTextLine(p.box, q.box, bx, flow.size, q.vert);
         if (!cont || k - s >= maxLen) { out.push([s, k]); s = k; bx = null; }
       }
       bx = bx ? union([bx, cs[k].box]) : cs[k].box.slice();

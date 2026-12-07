@@ -34,22 +34,34 @@
   };
 
   // 赤字から「どこを指しているか」を取り出す。引き出し線(行を突き抜けるだけの線・行間を走る線)は指示とみなさない
-  PC.anchors = (rm, W, H, lines, toks, iblocks) => {
+  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S) => {
     const used = new Uint8Array(W * H), out = [];
     const center = t => [Math.floor((t.box[0] + t.box[2]) / 2), Math.floor((t.box[1] + t.box[3]) / 2)];
+    const px = pt => Math.max(1, Math.round(pt * scale));
+    // 形態処理の窓は中心の両側に同じ幅を取る。細いペンの途切れをつなぎ、別の線までつながない程度にする。
+    const windowOf = pt => 2 * px(pt / 2) + 1;
     // 1) 囲み: 閉じた赤線の内側にある文字・画像
-    const closed = morph(rm, W, H, 'close', 5, 5), cm = PC.toMat(closed, W, H), cnts = new cv.MatVector(), hier = new cv.Mat();
+    const closed = morph(rm, W, H, 'close', windowOf(1.4), windowOf(1.4)), cm = PC.toMat(closed, W, H), cnts = new cv.MatVector(), hier = new cv.Mat();
     cv.findContours(cm, cnts, hier, cv.RETR_CCOMP, cv.CHAIN_APPROX_NONE);
     for (let i = 0; i < cnts.size(); i++) {
       const par = hier.intPtr(0, i)[3], c = cnts.get(i);
-      if (par < 0 || cv.contourArea(c) < 400) { c.delete(); continue; }
+      // 小さい字の囲みも残し、細いペンの線にできるだけの小穴は除く。面積6平方ptは直径約3ptの穴に当たる。
+      const area = cv.contourArea(c);
+      if (par < 0 || area < 6 * scale ** 2) { c.delete(); continue; }
+      const br = cv.boundingRect(c); c.delete();
+      const box = [br.x, br.y, br.x + br.width, br.y + br.height];
+      const targets = [];
+      toks.forEach((t, k) => {
+        const [x, y] = center(t), [l, top, r, bottom] = t.box;
+        if (x >= box[0] && x < box[2] && y >= box[1] && y < box[3] && area >= 0.25 * (r - l) * (bottom - top)) targets.push({ x, y, k });
+      });
+      if (!targets.length && !iblocks.some(b => PC.ov(b.box, box))) continue;
       const hm = cv.Mat.zeros(H, W, cv.CV_8UC1); cv.drawContours(hm, cnts, i, new cv.Scalar(255), -1);
       const hole = PC.fromMat(hm); hm.delete();
-      const br = cv.boundingRect(c); c.delete();
-      const ring = morph(hole, W, H, 'dilate', 15, 15), er = morph(hole, W, H, 'erode', 7, 7);
+      // 囲みの芯を拾う幅は通常のペン線幅を含む2.5ptまで。内側の文字から離れた線は囲みに含めない。
+      const ring = morph(hole, W, H, 'dilate', windowOf(5), windowOf(5)), er = morph(hole, W, H, 'erode', windowOf(2.2), windowOf(2.2));
       for (let k = 0; k < ring.length; k++) ring[k] = ring[k] && !er[k] && rm[k] ? 255 : 0;
-      const inside = new Set(); toks.forEach((t, k) => { const [cx, cy] = center(t); if (hole[cy * W + cx]) inside.add(k); });
-      const box = [br.x, br.y, br.x + br.width, br.y + br.height];
+      const inside = new Set(targets.filter(({ x, y }) => hole[y * W + x]).map(t => t.k));
       if (inside.size) { out.push({ kind: 'tokens', toks: inside, how: '囲み', box }); for (let k = 0; k < ring.length; k++) if (ring[k]) used[k] = 255; }
       let hn = 0; for (const v of hole) if (v) hn++;
       for (const b of iblocks) {
@@ -108,27 +120,33 @@
 
     // 3) 挿入記号(くさび): 行のすぐ下の「Λ」、または行のすぐ上の「V」
     const apexes = (reg, rw, rh, h) => {   // 上側の輪郭から、左右とも下がっている頂点を探し、下へ2本の線が開いていくもの
-      const res = [], cc = PC.cc(reg, rw, rh);
+      // 赤ペンで書くくさびは本文が大きくても同じ大きさになり得る。腕の探索・開きは通常のペンの寸法で頭打ちにし、小さい行では縮める。
+      const reach = Math.min(px(3.6), Math.max(1, Math.round(h * 0.5)));
+      const arm = Math.min(px(1.44), Math.max(1, Math.round(h / 6)));
+      const windowMin = Math.min(px(1.8), Math.max(1, Math.ceil(h / 4)));
+      const separation = Math.min(px(4.32), h * 0.6);
+      const opening = Math.min(px(2.88), h * 0.4), growth = Math.min(px(1.08), h * 0.15);
+      const edge = px(0.35), res = [], cc = PC.cc(reg, rw, rh);
       for (let j = 1; j < cc.n; j++) {
         const { xs, ys } = PC.pixelsOf(cc.lab, rw, j, cc.st[j]);
         if (cc.st[j].y1 - cc.st[j].y0 < 0.25 * h) continue;
-        const xmax = cc.st[j].x1, top = new Array(xmax + 12).fill(1e6);
+        const xmax = cc.st[j].x1, top = new Array(xmax + reach + 1).fill(1e6);
         for (let q = 0; q < xs.length; q++) if (ys[q] < top[xs[q]]) top[xs[q]] = ys[q];
-        let doneX = -100;
+        let doneX = -Infinity;
         const ux = [...new Set(xs)].sort((a, b) => a - b);
         for (const ax of ux) {
-          const ay = top[ax], L = top.slice(Math.max(0, ax - 10), ax), R = top.slice(ax + 1, ax + 11);
-          if (ax - doneX < 12 || L.length < 5 || R.length < 5 || ay > Math.min(...L, ...R)) continue;
+          const ay = top[ax], L = top.slice(Math.max(0, ax - reach), ax), R = top.slice(ax + 1, ax + reach + 1);
+          if (ax - doneX < separation || L.length < windowMin || R.length < windowMin || ay > Math.min(...L, ...R)) continue;
           const lv = L.filter(t => t < 1e6), rv = R.filter(t => t < 1e6);
-          if (lv.length < 4 || rv.length < 4 || !(lv[0] > ay + 0.15 * h && rv[rv.length - 1] > ay + 0.15 * h)) continue;
+          if (lv.length < arm || rv.length < arm || !(lv[0] > ay + 0.15 * h && rv[rv.length - 1] > ay + 0.15 * h)) continue;
           const spread = [];   // 頂点の左右にある最も内側の点どうしの間隔が、下へ行くほど広がるか(線の途切れには影響されない)
           let inner = 0;        // 頂点の真下(2本の腕の内側)に線がある字(「木」など)は除く
           for (const dy of [Math.trunc(0.25 * h), Math.trunc(0.35 * h), Math.trunc(0.45 * h)]) {
             let lmax = -Infinity, rmin = Infinity, lf = false, rf = false;
             for (let q = 0; q < xs.length; q++) {
-              if (ys[q] < ay + dy - 1 || ys[q] > ay + dy + 1 || Math.abs(xs[q] - ax) >= h) continue;
-              if (xs[q] < ax - 1) { lf = true; lmax = Math.max(lmax, xs[q]); }
-              else if (xs[q] > ax + 1) { rf = true; rmin = Math.min(rmin, xs[q]); }
+              if (ys[q] < ay + dy - edge || ys[q] > ay + dy + edge || Math.abs(xs[q] - ax) >= h) continue;
+              if (xs[q] < ax - edge) { lf = true; lmax = Math.max(lmax, xs[q]); }
+              else if (xs[q] > ax + edge) { rf = true; rmin = Math.min(rmin, xs[q]); }
               else if (dy >= Math.trunc(0.35 * h)) inner++;
             }
             spread.push(lf && rf ? rmin - lmax : -1);
@@ -136,7 +154,7 @@
           if (inner) continue;
           const ok = spread.filter(g => g > 0);
           let sorted = true; for (let q = 1; q < ok.length; q++) if (ok[q] < ok[q - 1]) sorted = false;
-          if (ok.length >= 2 && sorted && ok[ok.length - 1] >= ok[0] + 3 && ok[ok.length - 1] >= 8) { res.push([ax, ay]); doneX = ax; }
+          if (ok.length >= 2 && sorted && ok[ok.length - 1] >= ok[0] + Math.max(edge, growth) && ok[ok.length - 1] >= opening) { res.push([ax, ay]); doneX = ax; }
         }
       }
       return res;
@@ -151,7 +169,8 @@
       for (const [ax, gy] of found) {
         const gx = ax + xa;
         let k = l.toks.find(k => (toks[k].box[0] + toks[k].box[2]) / 2 > gx); if (k === undefined) k = l.toks[l.toks.length - 1] + 1;
-        out.push({ kind: 'insert', at: k, how: '挿入記号', box: [gx - 12, gy - 10, gx + 12, gy + 10] });
+        const dx = Math.min(px(4.32), h * 0.6), dy = Math.min(px(3.6), h * 0.5);
+        out.push({ kind: 'insert', at: k, how: '挿入記号', box: [gx - dx, gy - dy, gx + dx, gy + dy] });
       }
     }
     // 4) 画像の上の赤(囲み以外): 縁を突き抜ける・縁から入るだけの細い線は除く
@@ -165,7 +184,7 @@
       }
     }
     // 一続きの赤字の番号(同じ赤字が隣の字にかかっているかの判定に使う)
-    const sc = PC.cc(morph(rm, W, H, 'dilate', 5, 5), W, H);
+    const sc = PC.cc(morph(rm, W, H, 'dilate', windowOf(1.4), windowOf(1.4)), W, H);
     for (const a of out) {
       const [x0, y0, x1, y1] = a.box.map(v => Math.trunc(v)), cnt = new Map();
       for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(W - 1, x1); x++) { const l = sc.lab[y * W + x]; if (l) cnt.set(l, (cnt.get(l) || 0) + 1); }

@@ -76,9 +76,11 @@
     const m = 2, box = [R.box[0] - m, R.box[1] - m, R.box[2] + m, R.box[3] + m], k = dpi / 72;
     const c = await PC.renderRegion(doc, q, box, dpi);
     if (c.width < 8 || c.height < 8) { c.width = c.height = 0; return []; }
-    const w = await worker(R.vert); if (!w) { c.width = c.height = 0; return []; }
-    const r = await w.recognize(c, {}, { blocks: true, text: false });
-    c.width = c.height = 0;   // 描いた所の置き場をすぐ手放す
+    const w = await worker(R.vert); if (!w) { c.width = c.height = 0; return null; }
+    let r;
+    try { r = await w.recognize(c, {}, { blocks: true, text: false }); }
+    catch (e) { return null; }
+    finally { c.width = c.height = 0; }   // 描いた所の置き場をすぐ手放す
     const lines = [];
     for (const bl of r.data.blocks || []) for (const p of bl.paragraphs) for (const l of p.lines) {
       const cs = [];
@@ -102,7 +104,11 @@
   const same = (a, b) => a === b || (() => { const s = altOf(a); return !!s && s.has(PC.fold(b)); })();
   const lcs = (a, b) => { const A = [...a].map(PC.fold), B = [...b].map(PC.fold); let prev = new Uint16Array(B.length + 1); for (const x of A) { const cur = new Uint16Array(B.length + 1); for (let j = 1; j <= B.length; j++) cur[j] = same(x, B[j - 1]) ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]); prev = cur; } return prev[B.length]; };
   PC.ocrAugment = async (doc, q, B, img, targets, step = () => {}, max = 30) => {
-    if (!PC.ocrAvailable() || !targets || !targets.length) return 0;
+    if (!targets || !targets.length) return 0;
+    const issues = B.ocrIssues || (B.ocrIssues = []);
+    const issue = (reason, box) => {
+      if (!issues.some(x => x.reason === reason && (x.box === box || x.box && box && x.box.every((v, i) => v === box[i])))) issues.push({ reason, box });
+    };
     const grow = (a, r) => { const m = r * Math.max(a[2] - a[0], a[3] - a[1], 12); return [a[0] - m, a[1] - m, a[2] + m, a[3] + m]; };
     const meet = (b, a) => b[0] < a[2] && b[2] > a[0] && b[1] < a[3] && b[3] > a[1];
     const live = a => B.chars.reduce((n, c) => { const x = (c.box[0] + c.box[2]) / 2, y = (c.box[1] + c.box[3]) / 2; return n + (!c.ocr && x >= a[0] && x <= a[2] && y >= a[1] && y <= a[3] ? 1 : 0); }, 0);
@@ -112,15 +118,21 @@
       return !t.box || live(t.box) <= 0.2 * n;   // その辺りに文字データの字がある: ふつうの直し
     });
     if (!todo.length) return 0;
+    if (!PC.ocrAvailable()) {
+      for (const t of todo) issue('OCRの部品を読み込めなかった', t.box);
+      return 0;
+    }
     if (!B.ocrCand) { img = img || await PC.renderPage(doc, q, PC.DPI, false); B.ocrCand = PC.noTextRegions(img, B, img.w / B.w); B.ocrRead = new Map(); B.ocrAdded = new Set(); }
     if (!B.ocrCand.length) return 0;
     const wants = new Map();   // 候補 → 見当たらない字の一覧
     const add = (R, t) => { if (!wants.has(R)) wants.set(R, []); wants.get(R).push(t); };
+    const ranked = todo.some(t => !t.box) ? B.ocrCand.slice().sort((a, b) => b.ink - a.ink) : [];
     for (const t of todo) {
-      if (!t.box) { B.ocrCand.slice().sort((a, b) => b.ink - a.ink).slice(0, max).forEach(R => add(R, t.text)); continue; }
+      if (!t.box) { ranked.slice(0, max).forEach(R => add(R, t.text)); continue; }
       const a = grow(t.box, 0.3);
       for (const R of B.ocrCand) if (meet(R.box, a)) add(R, t.text);
     }
+    for (const R of ranked.slice(max)) if (!wants.has(R) && !B.ocrRead.has(R)) issue('OCRの候補数の上限', R.box);
     if (!wants.size) return 0;
     let added = 0, first = true;
     //   読み終えたら、文字を読む部品(Tesseract の作業者)を閉じる(作業者は、読んだ画像の大きさに合わせて広げたメモリを手放さないため。
@@ -128,15 +140,19 @@
     try {
     for (const [R, ws] of wants) {
       if (!B.ocrRead.has(R)) { if (first) { step('文字データのない所を読み取っています（OCR）'); first = false; } B.ocrRead.set(R, await readRegion(doc, q, R)); await PC.tick(); }
-      for (const l of B.ocrRead.get(R)) {
-        if (B.ocrAdded.has(l)) continue;
+      const lines = B.ocrRead.get(R);
+      if (lines === null) { issue('OCRを開始できなかった', R.box); continue; }
+      let usable = false;
+      for (const l of lines) {
+        if (B.ocrAdded.has(l)) { usable = true; continue; }
         const n = [...l.s].length, best = Math.max(...ws.map(w => lcs(l.s, w)));
         if (best < 2 || best < 0.5 * n) continue;   // 見当たらない字と似ていない読み取り(図・アイコン・読み違い)は使わない
-        B.ocrAdded.add(l);
+        usable = true; B.ocrAdded.add(l);
         const it = B.items.length;
         B.items.push({ s: l.s, box: l.box, vert: l.vert, size: l.vert ? l.box[2] - l.box[0] : l.box[3] - l.box[1], font: '', ocr: true });
         for (const c of l.chars) for (const ch of [...c.c]) { B.chars.push({ c: ch, k: PC.fold(ch), box: c.box, it, brk: false, sp: false, ocr: true, conf: c.conf, alt: altOf(ch) }); added++; }
       }
+      if (!usable) issue('照合に使える文字をOCRで読めなかった', R.box);
     }
     } finally { await PC.ocrRelease(); }
     return added;

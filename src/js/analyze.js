@@ -444,18 +444,20 @@
       //   どの字形・画像にも当たらない(字形のまとまりが大きいときの一部だけ・字のない所に引いたものなど)ものも捨てず、位置で照合する
       else an.push({ kind: 'area', ...base });
     }
-    //   テキストボックスの注釈(全体指示でないもの): 打ち込んだ文字を、同じ行の近く(横に 120画素＝約15mm 以内)の、まだコメントのない指示に添える
+    //   テキストボックスの注釈(全体指示でないもの): 打ち込んだ文字を、同じ行の近く(行高の4倍以内)の、まだコメントのない指示に添える
     //   (取り消し線の横に直す文字を打ち込んだもの)。なければ、その枠を指示の所とする(描画は赤字の印として読んでいない: PC.typedNote)
     for (const n of notes) {
       if (!PC.typedNote(n)) continue;
       const vo = a => Math.min(a.box[3], n.box[3]) - Math.max(a.box[1], n.box[1]), gx = a => Math.max(0, a.box[0] - n.box[2], n.box[0] - a.box[2]);
-      const near = an.filter(a => a.note === undefined && vo(a) >= 0.5 * Math.min(a.box[3] - a.box[1], n.box[3] - n.box[1]) && gx(a) <= 120).sort((x, y) => gx(x) - gx(y))[0];
+      // 4行高までを隣の書き込みとする。指示が細い線なら、線の太さからではなく当たった字から行高を求める。
+      const height = a => Math.max(a.box[3] - a.box[1], ...[...(a.toks || [])].map(j => ot[j].box[3] - ot[j].box[1]));
+      const near = an.filter(a => a.note === undefined && vo(a) >= 0.5 * Math.min(a.box[3] - a.box[1], n.box[3] - n.box[1]) && gx(a) <= 4 * height(a)).sort((x, y) => gx(x) - gx(y))[0];
       if (near) near.note = n.text;
       else an.push({ kind: 'area', how: 'テキスト(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text });
     }
-    //   付箋(テキストの注釈)のコメントも指示として読む(返信はつなげてある)。同じ所にほかの指示があれば、そちらに任せる
+    //   付箋も指示として読む。返信は上でつないであり、重なる別の付箋は独立した指示として残す。
     for (const n of notes) {
-      if (n.type !== 'Text' || !String(n.text || '').trim() || an.some(a => ov(a.box, n.box, 4))) continue;
+      if (n.type !== 'Text' || !String(n.text || '').trim()) continue;
       an.push({ kind: 'area', how: '付箋(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text, thread: !!n.thread });
     }
     for (const a of an) if (a.note === undefined) a.note = (notes.find(n => n.type !== 'Caret' && n.type !== 'Text' && !PC.ANN_SHAPE.has(n.type) && ov(n.box, a.box, 8)) || {}).text || (notes.find(n => n.type === 'Caret' && ov(n.box, a.box, 2)) || {}).text || '';
@@ -814,7 +816,11 @@
     mergeNumbers(ch, sp.ot, oc, sp.nt, nc);
     describe(ch, sp.ot, sp.ol, sp.nt, sp.nl, oc, nc);
     let tmov = [];
-    if (digital && nref) { step('文字データを比べています', 0.85); const tx = await textDiffChanges(src, p, A, s, sp, ch, nref); if (tx) tmov = tx.moved; }
+    if (digital && nref) {
+      step('文字データを比べています', 0.85);
+      const tx = await textDiffChanges(src, p, A, s, sp, ch, nref);
+      if (tx) tmov = tx.moved;
+    }
     if (window.__pcDebug && typeof window.__pcDebug === 'object') window.__pcDebug.scan = { ot: sp.ot.map(t => t.box), nt: sp.nt.map(t => t.box), oc, nc, ch: ch.map(c => ({ oi: c.oi, nj: c.nj, show: c.show })) };
     ch.push(...layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs));
     step('写真・図版を比べています', 0.86); await PC.tick();
@@ -1109,7 +1115,7 @@
     let blocks = noText ? [] : PC.collatePage(A, nq.B, pr, pr.free ? nq.usedFree : nq.used, nq.notes);
     // 原稿の字が成果物に見当たらない所の近くに、文字データのない文字らしい所(アウトライン化・画像の文字)があれば、そこだけ OCR で
     //   読んだ字を足して照合し直す(位置の手がかりのない原稿は、ページの候補のうちインクの多いものから)
-    if (!noText && PC.ocrAvailable && PC.ocrAvailable()) {
+    if (!noText && PC.ocrAugment) {
       const added = await PC.ocrAugment(nq.doc, nq.q, nq.B, null, missAreas(A, blocks, pr.free ? null : pr.Tt || pr.T), s => step(s, 0.5));
       if (added) {
         growUsed(nq);
@@ -1161,7 +1167,7 @@
       };
       // 字のまとまり(item)ごとに、使われなかった字をまとめる。近いまとまりどうしはつなげる
       //   仕上がり(トンボ)の外の字と内側の字は、別の件にする(ページ情報などを、外の項目として隠せるように)
-      const tr = PC.trimOf(B), side = b => !!tr && PC.outside(tr, b);
+      const tr = PC.trimOf(B), side = b => !!tr && PC.outsideTrim(tr, b);
       const groups = [];
       B.items.forEach((it, idx) => {
         const js = []; B.chars.forEach((c, j) => { if (c.it === idx && !used[j] && !usedFree[j] && !c.ocr) js.push(j); });   // OCR の字は、原稿に当たらなければ出さない(図や飾りの読み違いのことがある)
@@ -1255,6 +1261,12 @@
           : x.extra ? `同じ作りのほかのページ（${x.n}ページ）では、この位置の字はすべて差し込みの元の表の値です。「${x.show}」は元の表にない字なので、増えた字でないか確認してください`
           : `同じ作りのほかのページ（${x.n}ページ）では「${x.want}」です。差し込みの元の表にない字なので、ページごとに違う理由がないか確認してください`);
         d.jf = res.tmpl.filter(x => x.P === Pg).map(x => ({ q: Pg.q, kind: 'tmpl', level: 'check', show: x.show, want: x.extra ? '' : x.want, msg: tmsg(x), ctx: ['', ''], nbox: px(x.box || PC.mergeBox(Pg.B, x.js)), more: [] }));
+        for (const x of res.placeholders) {
+          const h = x.hits[0];
+          if (h.P !== Pg) continue;
+          const more = x.hits.slice(1).filter(y => y.P === Pg).map(y => px(PC.mergeBox(Pg.B, y.js)));
+          d.jf.push({ q: Pg.q, kind: 'tmpl', level: 'check', show: h.show, want: '', msg: `「${x.label}」は${x.hits.length}件とも「${h.show}」で、表の値（例「${x.example}」）と合いません。仮の文字が残っていないか確認してください`, ctx: ['', ''], nbox: px(PC.mergeBox(Pg.B, h.js)), more });
+        }
         entries.push(d);
       }
     }
@@ -1269,8 +1281,7 @@
     if (res.multi) warn.push(`成果物の${res.multi}ページは、1ページに2件以上の行が載っているようです。差し込み印刷の照合は1ページ1件（表・裏）のものだけに対応しているため、2件目以降の行は照合していません（「成果物に見当たらない行」として知らせることがあります）`);
     //   照合しなかった列(値のある行の3割未満でしか成果物に見つからず、成果物に載らない列とみなしたもの)を、列ごとに数えて知らせる
     //   (表のすべての行で書き方が違う列(電話番号の区切りなど)も、ここに入る。黙って照合から外さない)
-    const skipped = (res.cols || []).filter(c => !c.printed && c.n);
-    if (skipped.length) warn.push(`${names(new Set(skipped.map(c => c.t.sheet)))}のうち、成果物に載らない列とみなして照合していない列があります：${skipped.map(c => `${c.label}（値のある${c.n}行のうち、成果物に見つかった行 ${c.hit}）`).join('、')}。載るはずの列なら、成果物での書き方が表と違わないか確認してください`);
+    for (const c of res.cols) warn.push(`${sheets.get(c.t.sheet).label}の「${c.label}」（例「${c.example}」）は列として照合していません（${c.reason}、表の値が見つかった行 ${c.hit}/${c.n}）`);
     for (const m of res.missing) warn.push(`${sheets.get(m.t.sheet).label}の${m.rows.length}行（${m.rows.slice(0, 8).map(r => r.rn).join('・')}${m.rows.length > 8 ? 'ほか' : ''}行目）は、成果物に見当たりませんでした（作らないものなら問題ありません）`);
   }
   // 差し込み印刷の行ごとの照合の項目: 値が違う・見当たらない値。すべて一致したページは、まとめて1件(一覧には出さない)
@@ -1358,14 +1369,19 @@
       const main = qs.sort((a, b) => qs.filter(q => q === b).length - qs.filter(q => q === a).length)[0];
       const entries = new Map();
       for (const r of res.records) {
-        const [vi, box] = where.get(r) || [0, null], q = qOf(r) ?? main, key = vi + ':' + q;
-        if (!entries.has(key)) {
-          const right = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
-          // 原稿のある範囲(旧版との比べ合わせで使う): このページで見つかった品番のまわり
-          const bs = res.records.flatMap(r => r.anchors.filter(a => a.p.q === q).map(a => a.box)), u = bs.length ? PC.union(bs) : null, B = JP[q].B, m = 0.1 * Math.hypot(B.w, B.h);
-          entries.set(key, { kind: 'records', q, src: x.src, label: sh.name, res, recs: [], cov: u && [u[0] - m, u[1] - m, u[2] + m, u[3] + m], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: thumbs[vi], right } });
+        const [vi, box] = where.get(r) || [0, null], primary = qOf(r) ?? main;
+        const qs = new Set([primary, ...r.diffs.map(d => d.anchor.p.q)]);
+        for (const q of qs) {
+          const key = vi + ':' + q;
+          if (!entries.has(key)) {
+            const right = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
+            // 原稿のある範囲(旧版との比べ合わせで使う): このページで見つかった品番のまわり
+            const bs = res.records.flatMap(r => r.anchors.filter(a => a.p.q === q).map(a => a.box)), u = bs.length ? PC.union(bs) : null, B = JP[q].B, m = 0.1 * Math.hypot(B.w, B.h);
+            entries.set(key, { kind: 'records', q, src: x.src, label: sh.name, res, recs: [], cov: u && [u[0] - m, u[1] - m, u[2] + m, u[3] + m], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: thumbs[vi], right } });
+          }
+          const view = { ...r, fuzzy: q === primary ? r.fuzzy : null, diffs: r.diffs.filter(d => d.anchor.p.q === q) };
+          entries.get(key).recs.push({ r: view, box, badElsewhere: r.diffs.length > view.diffs.length });
         }
-        entries.get(key).recs.push({ r, box });
       }
       //   成果物にだけある品番(1件の組になっているもの)も出す(その成果物のページの最初の結果のページに)
       for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
@@ -1380,7 +1396,7 @@
   // 商品ごとの照合の項目
   function recordFindings(d, p, add) {
     const k = PC.S, px = b => b && b.map(v => v * k), res = d.res, ok = [], gone = [];
-    for (const { r, box } of d.recs) {
+    for (const { r, box, badElsewhere } of d.recs) {
       const ref = `${r.row.rn}行目`;
       if (!r.anchors.length) { gone.push({ r, box }); continue; }
       if (r.fuzzy) {   // かぎがそのままは見つからず、1字違いがある
@@ -1388,12 +1404,12 @@
         Object.assign(f, { segs: charSegs(r.key, r.fuzzy.t), same: false, pboxes: [px(box)], pnboxes: [px(r.fuzzy.box)], ref, rec: { kind: 'key', field: res.key.label, want: r.key, got: r.fuzzy.t } });
       }
       for (const x of r.diffs) {
-        const nb = x.got ? x.got.box : r.anchors[0].box;
+        const nb = x.got ? x.got.box : x.anchor.box;
         const f = add(p + 1, 'T', px(box), x.got ? x.got.t : '', x.f.label, '', '', px(nb));
         Object.assign(f, { segs: x.got ? charSegs(norm(x.want), x.got.t) : [['-', x.want]], same: false, pboxes: [px(box)], pnboxes: [px(nb)], ref, rec: { kind: 'field', field: x.f.label, want: x.want, got: x.got && x.got.t, key: r.key } });
         if (!x.got) f.approx = true;
       }
-      if (!r.fuzzy && !r.diffs.length) ok.push({ r, box });
+      if (!r.fuzzy && !r.diffs.length && !badElsewhere) ok.push({ r, box });
     }
     if (ok.length) {   // かぎも載る列もすべて一致した商品(まとめて1件。一覧には出さない)
       const f = add(p + 1, 'T', px(PC.union(ok.map(x => x.box).filter(Boolean))), '', '', '', '', px(PC.union(ok.flatMap(x => x.r.anchors.map(a => a.box)))));
@@ -1401,7 +1417,7 @@
     }
     // 成果物に見当たらない商品: 表の並びで続くものは1件にまとめる
     for (let i = 0; i < gone.length;) {
-      let e = i; while (e + 1 < gone.length && res.records.indexOf(gone[e + 1].r) === res.records.indexOf(gone[e].r) + 1) e++;
+      let e = i; while (e + 1 < gone.length && res.records.findIndex(r => r.row === gone[e + 1].r.row) === res.records.findIndex(r => r.row === gone[e].r.row) + 1) e++;
       const run = gone.slice(i, e + 1), bx = run.map(x => px(x.box)).filter(Boolean);
       const f = add(p + 1, 'T', bx.length ? PC.union(bx) : [0, 0, 10, 10], '', res.key.label, '', '', null);
       Object.assign(f, { segs: [['-', run.map(x => x.r.key).join('・')]], same: false, pboxes: bx, refs: run.map(x => `${x.r.row.rn}行目`), ref: `${run[0].r.row.rn}行目`, goneN: run.length > 1 ? run.length : 0, rec: { kind: 'missing', field: res.key.label, n: run.length } });
@@ -1525,7 +1541,7 @@
   //   旧版の各ページが成果物のどのページ・範囲に当たるかを求め、字の並びで対応づける(同じレイアウトなら、同じ位置の同じ字で直す: posFirst)
   //   返り値: 成果物のページ → { B, st: 字ごとに 0=旧版にない・1=旧版と同じ・2=旧版の別の字から変わった, gone: 旧版から消えた字の続き, maps }
   //   step(知らせ, 進み 0〜1): ページの対応を調べる所と、旧版のページごとの比べ合わせに、見込みの時間(PC.COST)で割り振る
-  async function oldDiff(oldDoc, newDoc, NQ, step, JP) {
+  async function oldDiff(oldDoc, newDoc, NQ, step, JP, unchecked) {
     const src = { numPages: oldDoc.numPages, page: p => ({ doc: oldDoc, i: p }), label: () => null, image: async p => ({ img: await PC.renderPage(oldDoc, p, 300, false), dpi: 300 }) };
     const C = PC.COST, n = oldDoc.numPages, wp = C.pairNew * newDoc.numPages + C.pairOld * n, a = wp / (wp + C.oldCmp * n);
     const pairs = await PC.pairPages(src, newDoc, (s, f) => step('旧版との対応：' + s, a * f), '旧版'), out = new Map();
@@ -1548,7 +1564,7 @@
       let blocks = PC.collatePage(A, o.B, opt, o.used, new Set());
       // 片方にだけ文字データがある所(どちらかで文字をアウトライン化・画像化した所)は、もう片方のその辺りを OCR で読んで比べ直す
       //   旧版の字が成果物に見当たらない所 → 成果物のその辺り。成果物の字(この旧版のページの範囲)が旧版に当たらない所 → 旧版のその辺り
-      if (PC.ocrAvailable && PC.ocrAvailable() && pr.T) {
+      if (PC.ocrAugment && pr.T) {
         const toNew = missAreas(A, blocks, pr.T), hit = new Set(blocks.flatMap(b => b.ops.filter(x => x.length === 3).map(x => x[2]))), R = pr.region, inv = PC.invT(pr.T);
         //   成果物の字のうち、この旧版のページの範囲にあって旧版に当たらない字の続き(まとまりごと)
         const inR = c => { const [x, y] = PC.center(c.box); return R && x >= R[0] && x <= R[2] && y >= R[1] && y <= R[3]; }, toOld = [];
@@ -1558,6 +1574,7 @@
         flush();
         const addN = toNew.length ? await PC.ocrAugment(newDoc, pr.q, o.B, null, toNew, s => prog(`成果物 ${pr.q + 1}ページ目：${s}`)) : 0;
         const addO = toOld.length ? await PC.ocrAugment(oldDoc, p, A, null, toOld, s => prog(`旧版 ${p + 1}ページ目：${s}`)) : 0;
+        for (const x of A.ocrIssues || []) unchecked(`旧版 ${p + 1}ページ`, x.box, x.reason);
         if (addN || addO) {
           if (NQ.has(pr.q)) growUsed(NQ.get(pr.q));
           o.used = grow(snap, o.B.chars.length); o.st = grow(o.st, o.B.chars.length);
@@ -1882,7 +1899,7 @@
         }
       }
       for (const x of items) {
-        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outside(d.crop, x.nbox))) continue;
+        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outsideTrim(PC.trimOf(o.B), x.nbox) && PC.outsideTrim(d.crop, x.nbox))) continue;
         let d = ds.find(d => !d.crop) || ds.find(d => d.crop && PC.center(x.nbox)[0] >= d.crop[0] && PC.center(x.nbox)[0] <= d.crop[2]) || P.find(e => e.kind === 'newonly' && e.q === q);
         if (!d) {
           const img = await PC.renderPage(newDoc, q, PC.DPI, false);
@@ -2921,13 +2938,34 @@
   //   返り値: 成果物にだけある数(nw)・旧版にだけある数(old)・成果物に当たるページのない旧版のページの注釈の数(lost)、注釈を描いて表示するページ(showOld・showNew)
   const ANN = { Text: '付箋', FreeText: 'テキストボックス', Line: '線', Square: '四角', Circle: '円', Polygon: '多角形', PolyLine: '折れ線', Highlight: 'マーカー', Underline: '下線', Squiggly: '波線', StrikeOut: '取り消し線', Stamp: 'スタンプ', Caret: '挿入', Ink: '手書き', FileAttachment: '添付ファイル', Sound: '音声', Redact: '墨消し' };
   async function oldAnnots(P, OLD, newDoc, oldDoc, NQ, JP, marks) {
-    const k = PC.S, norm = s => (s || '').replace(/\s+/g, ''), r = { nw: 0, old: 0, lost: 0, showOld: new Set(), showNew: new Set() };
+    const k = PC.S, norm = s => (s || '').trim().replace(/\r\n?/g, '\n');
+    const r = { nw: 0, old: 0, lost: 0, changed: 0, showOld: new Set(), showNew: new Set() };
+    // PDF書き出しの座標の丸めを許し、200dpiの1画素未満のずれだけを同じとみなす。
+    const pt = 0.25;
+    const close = (a, b, diff) => a === b || !!a && !!b && a.length === b.length && a.every((v, i) => diff(v, b[i]));
+    const near = (a, b) => Math.abs(a - b) <= pt * k;
+    const same = (a, b) => a === b;
+    const map = (T, box) => PC.mapBox(T, box.map(v => v / k)).map(v => v * k);
+    const differences = (a, b, T, mb) => {
+      const names = [];
+      if (!close(mb, b.box, near) || !close(a.quads, b.quads, (q, r) => close(map(T, q), r, near))
+        || !close(a.paths, b.paths, (p, q) => close(p, q, (x, y) => close(PC.applyT(T, x[0] / k, x[1] / k).map(v => v * k), y, near)))) names.push('形・位置');
+      const A = a.style, B = b.style;
+      if (!close(A.color, B.color, same) || !close(A.fill, B.fill, same)) names.push('色');
+      if (A.width !== B.width && (A.width == null || B.width == null || Math.abs(A.width - B.width) > pt)
+        || A.border !== B.border || !close(A.dash, B.dash, (x, y) => Math.abs(x - y) <= pt)
+        || !close(A.endings, B.endings, same)) names.push('線');
+      // 8bitに丸めたときの差1段だけは許す。
+      if (Math.abs((A.opacity ?? 1) - (B.opacity ?? 1)) > 1 / 255) names.push('透明度');
+      if (A.rotation !== B.rotation) names.push('向き');
+      return names;
+    };
     const AO = [], AN = [];
     for (let p = 0; p < oldDoc.numPages; p++) AO.push(await PC.annotations(oldDoc, p));
     for (let q = 0; q < newDoc.numPages; q++) AN.push(await PC.annotations(newDoc, q));
     if (!AO.some(a => a.length) && !AN.some(a => a.length)) return r;
     //   旧版の注釈を、旧版のページが当たる成果物のページの、同じ注釈(写した位置にいちばん近いもの)に当てる
-    const usedN = AN.map(a => new Uint8Array(a.length)), oldOnly = [];
+    const usedN = AN.map(a => new Uint8Array(a.length)), oldOnly = [], changed = [];
     for (let p = 0; p < AO.length; p++) {
       const pr = OLD.pairs[p], T = pr && pr.q >= 0 ? pr.Tr || pr.T : null;
       for (const a of AO[p]) {
@@ -2939,7 +2977,11 @@
           const [bx, by] = PC.center(b.box), dd = Math.hypot(bx - mx, by - my);
           if (dd <= tol && dd < bd) { bd = dd; best = j; }
         });
-        if (best >= 0) usedN[pr.q][best] = 1; else oldOnly.push({ p, q: pr.q, a, mb, T });
+        if (best >= 0) {
+          usedN[pr.q][best] = 1;
+          const b = AN[pr.q][best], names = differences(a, b, T, mb);
+          if (names.length) changed.push({ p, q: pr.q, a, b, T, names });
+        } else oldOnly.push({ p, q: pr.q, a, mb, T });
       }
     }
     //   項目を付ける結果のページ(その成果物のページを表示しているページ。なければ「成果物だけ」のページを足す)
@@ -2956,7 +2998,7 @@
     const fat = b => { const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = Math.max(12, b[2] - b[0]), h = Math.max(12, b[3] - b[1]); return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]; };
     const put = async (q, box, x) => {
       const pt = box.map(v => v / k), trim = PC.trimOf(JP[q].B);
-      if (trim && PC.outside(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outside(d.crop, pt))) return;
+      if (trim && PC.outsideTrim(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outsideTrim(d.crop, pt))) return;
       const d = await pageFor(q, PC.center(pt)), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
       (d.anns || (d.anns = [])).push({ ...x, nbox: fat([box[0] - o0[0] * k, box[1] - o0[1] * k, box[2] - o0[0] * k, box[3] - o0[1] * k]), o0 });
     };
@@ -2970,6 +3012,10 @@
       r.old++; r.showOld.add(x.p); r.showNew.add(x.q);
       if (marks) continue;   // 原稿があるときは、原稿の指示と同じ注釈のことがあるので、項目にせず知らせだけにする
       await put(x.q, x.mb, { cat: 'K', type: x.a.type, reply: !!x.a.irt, text: x.a.text, old: { p: x.p, box: fat(x.a.box), T: x.T } });
+    }
+    for (const x of changed) {
+      await put(x.q, x.b.box, { cat: 'W', type: x.b.type, reply: !!x.b.irt, text: x.b.text, changes: x.names, old: { p: x.p, box: fat(x.a.box), T: x.T } });
+      r.changed++; r.showOld.add(x.p); r.showNew.add(x.q);
     }
     //   注釈を描いて表示する成果物のページに当たる旧版のページも、注釈を描いて表示する(パタパタ表示で、同じ注釈がちらつかないように)
     for (const q of r.showNew) for (const m of (OLD.byQ.get(q) || { maps: [] }).maps) r.showOld.add(m.p);
@@ -3467,6 +3513,11 @@
   PC.analyze = async opts => {
     const { marks: src, newDoc } = opts, prog = opts.progress || (() => {});
     const cb = new PC.Codebook(), P = [], npages = src.numPages, warn = [];
+    const unchecked = (page, box, reason) => {
+      const where = box ? `（左上から ${box.map(v => Math.round(v * 10) / 10).join('・')}pt）` : '（ページ全体）';
+      const note = `${page}${where}は文字として確かめていません（${reason}）`;
+      if (!warn.includes(note)) warn.push(note);
+    };
     // 進み具合のバー: 段階ごとの見込みの時間(PC.COST)で割り振る(PC.progressPlan)。照合の方法(原稿・旧版・成果物だけ)で通る段階が違うので、
     //   通る段階だけを並べる。原稿のページの種類は、最初はファイルごとに1ページ目で決め、ページの対応が分かったら(対応のないページ・
     //   レイアウトの違うページ)残りを割り振り直す
@@ -3648,8 +3699,11 @@
     await mergePages(P, src, JP, newDoc, NQ, warn);
     await recordPages(P, src, JP, newDoc, NQ, warn);
     // 旧版(任意)があれば、成果物の字が旧版から変わったかを求める(原稿のない部分の変化・前回のままの見分けに使う)
-    const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP) : null;
+    const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP, unchecked) : null;
     if (OLD) await relax();
+    for (const { q, B } of JP) for (const x of B.ocrIssues || []) unchecked(`成果物 ${q + 1}ページ`, x.box, x.reason);
+    const badTrim = JP.filter(({ B }) => B.trimUnreadable).map(({ q }) => q + 1);
+    if (badTrim.length) warn.push(`成果物の${spans(badTrim)}ページ目は、PDFに指定された仕上がり枠（TrimBox）を読み取れなかったため、仕上がり線を確かめていません`);
     if (OLD) for (const d of P) if (d.kind === 'content' && OLD.byQ.has(d.q)) d.oldSt = OLD.byQ.get(d.q).st;
     leftovers(P, NQ, OLD && OLD.byQ);
     if (OLD) await oldChanges(P, OLD, newDoc);
@@ -3665,6 +3719,7 @@
     const AR = OLD ? await oldAnnots(P, OLD, newDoc, opts.oldDoc, NQ, JP, npages > 0) : null;
     if (OLD) await relax();
     if (AR && AR.nw) warn.push(`成果物のPDFに、旧版にない注釈（コメント・図形などの書き込み）が ${AR.nw}件あります（一覧の「指示・書き込みの確認」の中）。校正の赤字なら、このPDFを「原稿」の欄に入れて、直した成果物と比べると、指示どおりに直っているかを確かめられます`);
+    if (AR && AR.changed) warn.push(`旧版から形・色などが変わった注釈が${AR.changed}件あります（一覧の「指示・書き込みの確認」の中）`);
     if (AR && AR.old) warn.push(npages ? `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（原稿の欄の指示と同じものなら問題ありません。別のものなら、旧版を原稿の欄にも入れて確かめてください）`
       : `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（一覧の「指示・書き込みの確認」の中）。旧版に書き込んだ赤字の指示なら、旧版を「原稿」の欄に入れると、指示どおりに直っているかを確かめられます`);
     if (AR && AR.lost) warn.push(`旧版の注釈 ${AR.lost}件は、そのページが成果物のどのページに当たるか分からないため、比べていません`);
@@ -3709,7 +3764,7 @@
     for (const x of JF) {
       const trim = PC.trimOf(JP[x.q].B);
       const cropped = P.find(d => d.q === x.q && fullTrimCrop(d, trim));
-      if (cropped && trim && PC.outside(trim, x.box) && PC.outside(cropped.crop, x.box)) continue;
+      if (cropped && trim && PC.outsideTrim(trim, x.box) && PC.outsideTrim(cropped.crop, x.box)) continue;
       const d = await findingPage(x.q, x.box);
       const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
       (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
@@ -3907,7 +3962,7 @@
         if (x.replaced) Object.assign(f, { replaced: true, moreNboxes: x.more || [] });
       }
       for (const x of d.anns || []) {   // 旧版と成果物の注釈の違い(成果物にだけある注釈 → W、旧版にだけある注釈 → K)。how に注釈の種類、show にコメントの文字
-        const f = add(p + 1, x.cat, x.nbox, x.text || '', `注釈（${ANN[x.type] || x.type}${x.reply ? '・返信' : ''}）`, '', '', x.nbox);
+        const f = add(p + 1, x.cat, x.nbox, x.text || '', `注釈（${ANN[x.type] || x.type}${x.reply ? '・返信' : ''}）${x.changes ? 'の変更（' + x.changes.join('・') + '）' : ''}`, '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'annot', pnboxes: [x.nbox] });
         if (x.old) f.old = { p: x.old.p, box: x.old.box, M: pxM(x.old.T, x.o0) };
       }
@@ -4072,7 +4127,7 @@
     const pages = P.map(d => ({ ...d.thumbs, kind: d.kind, q: d.q, src: d.src, label: d.label, crop: d.crop || null, region: d.kind === 'content' ? d.pr.region.map(v => v * PC.S) : null, flip: flipOf(d) }));
     mergeSame(F, pages);
     // 仕上がり(トンボ)の外にある項目に印を付ける(詳細設定で、ページ情報などを結果から外せるように)
-    //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での位置の中心で見る
+    //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での枠が完全に外かを見る
     //   違う字の枠(pnboxes)があれば、そのすべてが外のものだけ(内側の字を含む項目は、外の項目として隠さない)
     const trims = new Map();
     for (const f of F) {
@@ -4082,7 +4137,7 @@
       const t = trims.get(pg.q), o0 = pg.crop ? [pg.crop[0], pg.crop[1]] : [0, 0];
       if (!t) continue;
       const bs = [...(f.pnboxes && f.pnboxes.length ? f.pnboxes : [f.nbox]), ...(f.moreNboxes || [])];
-      if (bs.every(b => b && PC.outside(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
+      if (bs.every(b => b && PC.outsideTrim(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
     }
     // 旧版のページの表示用の画像(旧版から変わった所の項目と、パタパタ表示で使うものだけ)
     const oldPages = [];

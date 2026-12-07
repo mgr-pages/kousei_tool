@@ -1374,28 +1374,38 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return -1;
   }
-  function readBoxes(t, num, out) {
-    for (const m of t.matchAll(/\/(TrimBox|BleedBox)\s*\[\s*([-+\d.\s]+)\]/g)) {
-      const v = m[2].trim().split(/\s+/).map(Number);
-      if (v.length === 4 && v.every(Number.isFinite)) { const o = out.get(num) || {}; o[m[1]] = v; out.set(num, o); }
+  const BOX_VALUE = /^(?:\[\s*([-+\d.\s]+)\]|(\d+)\s+(\d+)\s+R\b)/;
+  function boxValue(t) {
+    const m = BOX_VALUE.exec(t.trim());
+    if (!m) return null;
+    if (m[2]) return m[2] + ' ' + m[3];
+    const v = m[1].trim().split(/\s+/).map(Number);
+    return v.length === 4 && v.every(Number.isFinite) && v[0] !== v[2] && v[1] !== v[3] ? v : null;
+  }
+  function readBoxes(t, key, out) {
+    for (const m of t.matchAll(/\/(TrimBox|BleedBox)(?=[\s\[/<(]|$)\s*/g)) {
+      const v = boxValue(t.slice(m.index + m[0].length));
+      const o = out.get(key) || {};
+      o[m[1]] = v;   // undefined はキーなし、null は指定があるが読めない
+      out.set(key, o);
     }
   }
   async function pageBoxes(u) {
-    const out = new Map(), heads = new Map();
+    const out = new Map(), heads = new Map(), values = new Map();
     // 1) 圧縮していないオブジェクト: 「/TrimBox」「/BleedBox」を含むオブジェクトの番号(直前の「N 0 obj」)
     for (const name of ['/TrimBox', '/BleedBox']) {
       const pat = bytesOf(name);
       for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
         const w0 = Math.max(0, i - 4096), w = latin1(u.subarray(w0, i)); let h = null;
-        for (const x of w.matchAll(/(\d+)\s+\d+\s+obj\b/g)) h = x;
-        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, +h[1]);
+        for (const x of w.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)) h = x;
+        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, h[1] + ' ' + h[2]);
       }
     }
     for (const [p, num] of heads) { const e = findBytes(u, bytesOf('endobj'), p); readBoxes(latin1(u.subarray(p, e < 0 ? Math.min(u.length, p + 4096) : e)), num, out); }
-    if (out.size || typeof DecompressionStream === 'undefined') return out;
+
     // 2) 圧縮したオブジェクト(ObjStm、FlateDecodeのもの)
     const pat = bytesOf('/ObjStm');
-    for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
+    for (let i = typeof DecompressionStream === 'undefined' ? -1 : findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
       const w0 = Math.max(0, i - 2048), w = latin1(u.subarray(w0, Math.min(u.length, i + 2048)));
       const d0 = w.lastIndexOf('obj', i - w0), s0 = w.indexOf('stream', i - w0);
       if (d0 < 0 || s0 < 0) continue;
@@ -1409,9 +1419,27 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       let t;
       try { t = latin1(new Uint8Array(await new Response(new Blob([u.subarray(a, e)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer())); }
       catch (err) { continue; }   // ほどけないものは飛ばす(ページの外枠だけで見る)
-      if (!/TrimBox|BleedBox/.test(t)) continue;
       const hd = t.slice(0, F).trim().split(/\s+/).map(Number);
-      for (let k = 0; k + 1 < hd.length; k += 2) readBoxes(t.slice(F + hd[k + 1], k + 3 < hd.length ? F + hd[k + 3] : t.length), hd[k], out);
+      for (let k = 0; k + 1 < hd.length; k += 2) {
+        const body = t.slice(F + hd[k + 1], k + 3 < hd.length ? F + hd[k + 3] : t.length);
+        const key = hd[k] + ' 0', value = boxValue(body);
+        if (value) values.set(key, value);
+        if (!out.has(key)) readBoxes(body, key, out);
+      }
+    }
+    // 参照先が圧縮されていなければ、配列または参照だけを持つオブジェクトを探す。
+    if ([...out.values()].some(o => Object.values(o).some(v => typeof v === 'string'))) {
+      const t = latin1(u);
+      for (const m of t.matchAll(/\b(\d+)\s+(\d+)\s+obj\s*(\[[^\]]*\]|\d+\s+\d+\s+R)\s*endobj\b/g)) {
+        const value = boxValue(m[3]);
+        if (value) values.set(m[1] + ' ' + m[2], value);
+      }
+      for (const o of out.values()) for (const name of Object.keys(o)) {
+        const seen = new Set();
+        let v = o[name];
+        while (typeof v === 'string' && !seen.has(v)) { seen.add(v); v = values.get(v); }
+        o[name] = Array.isArray(v) ? v : null;
+      }
     }
     return out;
   }
@@ -1425,7 +1453,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }).promise;
     // ページに、そのページの仕上がりの範囲などを添える(page.pcBoxes。PDFの座標)
     const get = doc.getPage.bind(doc);
-    doc.getPage = async k => { const p = await get(k); if (p.pcBoxes === undefined) p.pcBoxes = (boxes && p.ref && boxes.get(p.ref.num)) || null; return p; };
+    doc.getPage = async k => { const p = await get(k); if (p.pcBoxes === undefined) p.pcBoxes = (boxes && p.ref && boxes.get(p.ref.num + ' ' + p.ref.gen)) || null; return p; };
     return doc;
   };
 
@@ -1523,8 +1551,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         for (let j = 0; j + 1 < points.length; j += 2) path.push(vp.convertToViewportPoint(points[j], points[j + 1]));
         return path;
       });
+      const array = v => v ? Array.from(v) : null, border = a.borderStyle;
+      const style = {
+        color: array(a.color), fill: array(a.interiorColor || a.backgroundColor), opacity: a.opacity ?? null,
+        rotation: a.rotation ?? null, endings: array(a.lineEndings), width: border?.width ?? null,
+        border: border?.style ?? null, dash: array(border?.dashArray),
+      };
       //   id・irt: 返信(In Reply To)のつながり。返信は、返信先のコメントにつなげて読む
-      return { type: a.subtype, box: px(a.rect), quads, paths, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
+      return { type: a.subtype, box: px(a.rect), quads, paths, style, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
     });
   };
 
@@ -1971,22 +2005,34 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   };
 
   // 赤字から「どこを指しているか」を取り出す。引き出し線(行を突き抜けるだけの線・行間を走る線)は指示とみなさない
-  PC.anchors = (rm, W, H, lines, toks, iblocks) => {
+  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S) => {
     const used = new Uint8Array(W * H), out = [];
     const center = t => [Math.floor((t.box[0] + t.box[2]) / 2), Math.floor((t.box[1] + t.box[3]) / 2)];
+    const px = pt => Math.max(1, Math.round(pt * scale));
+    // 形態処理の窓は中心の両側に同じ幅を取る。細いペンの途切れをつなぎ、別の線までつながない程度にする。
+    const windowOf = pt => 2 * px(pt / 2) + 1;
     // 1) 囲み: 閉じた赤線の内側にある文字・画像
-    const closed = morph(rm, W, H, 'close', 5, 5), cm = PC.toMat(closed, W, H), cnts = new cv.MatVector(), hier = new cv.Mat();
+    const closed = morph(rm, W, H, 'close', windowOf(1.4), windowOf(1.4)), cm = PC.toMat(closed, W, H), cnts = new cv.MatVector(), hier = new cv.Mat();
     cv.findContours(cm, cnts, hier, cv.RETR_CCOMP, cv.CHAIN_APPROX_NONE);
     for (let i = 0; i < cnts.size(); i++) {
       const par = hier.intPtr(0, i)[3], c = cnts.get(i);
-      if (par < 0 || cv.contourArea(c) < 400) { c.delete(); continue; }
+      // 小さい字の囲みも残し、細いペンの線にできるだけの小穴は除く。面積6平方ptは直径約3ptの穴に当たる。
+      const area = cv.contourArea(c);
+      if (par < 0 || area < 6 * scale ** 2) { c.delete(); continue; }
+      const br = cv.boundingRect(c); c.delete();
+      const box = [br.x, br.y, br.x + br.width, br.y + br.height];
+      const targets = [];
+      toks.forEach((t, k) => {
+        const [x, y] = center(t), [l, top, r, bottom] = t.box;
+        if (x >= box[0] && x < box[2] && y >= box[1] && y < box[3] && area >= 0.25 * (r - l) * (bottom - top)) targets.push({ x, y, k });
+      });
+      if (!targets.length && !iblocks.some(b => PC.ov(b.box, box))) continue;
       const hm = cv.Mat.zeros(H, W, cv.CV_8UC1); cv.drawContours(hm, cnts, i, new cv.Scalar(255), -1);
       const hole = PC.fromMat(hm); hm.delete();
-      const br = cv.boundingRect(c); c.delete();
-      const ring = morph(hole, W, H, 'dilate', 15, 15), er = morph(hole, W, H, 'erode', 7, 7);
+      // 囲みの芯を拾う幅は通常のペン線幅を含む2.5ptまで。内側の文字から離れた線は囲みに含めない。
+      const ring = morph(hole, W, H, 'dilate', windowOf(5), windowOf(5)), er = morph(hole, W, H, 'erode', windowOf(2.2), windowOf(2.2));
       for (let k = 0; k < ring.length; k++) ring[k] = ring[k] && !er[k] && rm[k] ? 255 : 0;
-      const inside = new Set(); toks.forEach((t, k) => { const [cx, cy] = center(t); if (hole[cy * W + cx]) inside.add(k); });
-      const box = [br.x, br.y, br.x + br.width, br.y + br.height];
+      const inside = new Set(targets.filter(({ x, y }) => hole[y * W + x]).map(t => t.k));
       if (inside.size) { out.push({ kind: 'tokens', toks: inside, how: '囲み', box }); for (let k = 0; k < ring.length; k++) if (ring[k]) used[k] = 255; }
       let hn = 0; for (const v of hole) if (v) hn++;
       for (const b of iblocks) {
@@ -2045,27 +2091,33 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
     // 3) 挿入記号(くさび): 行のすぐ下の「Λ」、または行のすぐ上の「V」
     const apexes = (reg, rw, rh, h) => {   // 上側の輪郭から、左右とも下がっている頂点を探し、下へ2本の線が開いていくもの
-      const res = [], cc = PC.cc(reg, rw, rh);
+      // 赤ペンで書くくさびは本文が大きくても同じ大きさになり得る。腕の探索・開きは通常のペンの寸法で頭打ちにし、小さい行では縮める。
+      const reach = Math.min(px(3.6), Math.max(1, Math.round(h * 0.5)));
+      const arm = Math.min(px(1.44), Math.max(1, Math.round(h / 6)));
+      const windowMin = Math.min(px(1.8), Math.max(1, Math.ceil(h / 4)));
+      const separation = Math.min(px(4.32), h * 0.6);
+      const opening = Math.min(px(2.88), h * 0.4), growth = Math.min(px(1.08), h * 0.15);
+      const edge = px(0.35), res = [], cc = PC.cc(reg, rw, rh);
       for (let j = 1; j < cc.n; j++) {
         const { xs, ys } = PC.pixelsOf(cc.lab, rw, j, cc.st[j]);
         if (cc.st[j].y1 - cc.st[j].y0 < 0.25 * h) continue;
-        const xmax = cc.st[j].x1, top = new Array(xmax + 12).fill(1e6);
+        const xmax = cc.st[j].x1, top = new Array(xmax + reach + 1).fill(1e6);
         for (let q = 0; q < xs.length; q++) if (ys[q] < top[xs[q]]) top[xs[q]] = ys[q];
-        let doneX = -100;
+        let doneX = -Infinity;
         const ux = [...new Set(xs)].sort((a, b) => a - b);
         for (const ax of ux) {
-          const ay = top[ax], L = top.slice(Math.max(0, ax - 10), ax), R = top.slice(ax + 1, ax + 11);
-          if (ax - doneX < 12 || L.length < 5 || R.length < 5 || ay > Math.min(...L, ...R)) continue;
+          const ay = top[ax], L = top.slice(Math.max(0, ax - reach), ax), R = top.slice(ax + 1, ax + reach + 1);
+          if (ax - doneX < separation || L.length < windowMin || R.length < windowMin || ay > Math.min(...L, ...R)) continue;
           const lv = L.filter(t => t < 1e6), rv = R.filter(t => t < 1e6);
-          if (lv.length < 4 || rv.length < 4 || !(lv[0] > ay + 0.15 * h && rv[rv.length - 1] > ay + 0.15 * h)) continue;
+          if (lv.length < arm || rv.length < arm || !(lv[0] > ay + 0.15 * h && rv[rv.length - 1] > ay + 0.15 * h)) continue;
           const spread = [];   // 頂点の左右にある最も内側の点どうしの間隔が、下へ行くほど広がるか(線の途切れには影響されない)
           let inner = 0;        // 頂点の真下(2本の腕の内側)に線がある字(「木」など)は除く
           for (const dy of [Math.trunc(0.25 * h), Math.trunc(0.35 * h), Math.trunc(0.45 * h)]) {
             let lmax = -Infinity, rmin = Infinity, lf = false, rf = false;
             for (let q = 0; q < xs.length; q++) {
-              if (ys[q] < ay + dy - 1 || ys[q] > ay + dy + 1 || Math.abs(xs[q] - ax) >= h) continue;
-              if (xs[q] < ax - 1) { lf = true; lmax = Math.max(lmax, xs[q]); }
-              else if (xs[q] > ax + 1) { rf = true; rmin = Math.min(rmin, xs[q]); }
+              if (ys[q] < ay + dy - edge || ys[q] > ay + dy + edge || Math.abs(xs[q] - ax) >= h) continue;
+              if (xs[q] < ax - edge) { lf = true; lmax = Math.max(lmax, xs[q]); }
+              else if (xs[q] > ax + edge) { rf = true; rmin = Math.min(rmin, xs[q]); }
               else if (dy >= Math.trunc(0.35 * h)) inner++;
             }
             spread.push(lf && rf ? rmin - lmax : -1);
@@ -2073,7 +2125,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           if (inner) continue;
           const ok = spread.filter(g => g > 0);
           let sorted = true; for (let q = 1; q < ok.length; q++) if (ok[q] < ok[q - 1]) sorted = false;
-          if (ok.length >= 2 && sorted && ok[ok.length - 1] >= ok[0] + 3 && ok[ok.length - 1] >= 8) { res.push([ax, ay]); doneX = ax; }
+          if (ok.length >= 2 && sorted && ok[ok.length - 1] >= ok[0] + Math.max(edge, growth) && ok[ok.length - 1] >= opening) { res.push([ax, ay]); doneX = ax; }
         }
       }
       return res;
@@ -2088,7 +2140,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       for (const [ax, gy] of found) {
         const gx = ax + xa;
         let k = l.toks.find(k => (toks[k].box[0] + toks[k].box[2]) / 2 > gx); if (k === undefined) k = l.toks[l.toks.length - 1] + 1;
-        out.push({ kind: 'insert', at: k, how: '挿入記号', box: [gx - 12, gy - 10, gx + 12, gy + 10] });
+        const dx = Math.min(px(4.32), h * 0.6), dy = Math.min(px(3.6), h * 0.5);
+        out.push({ kind: 'insert', at: k, how: '挿入記号', box: [gx - dx, gy - dy, gx + dx, gy + dy] });
       }
     }
     // 4) 画像の上の赤(囲み以外): 縁を突き抜ける・縁から入るだけの細い線は除く
@@ -2102,7 +2155,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       }
     }
     // 一続きの赤字の番号(同じ赤字が隣の字にかかっているかの判定に使う)
-    const sc = PC.cc(morph(rm, W, H, 'dilate', 5, 5), W, H);
+    const sc = PC.cc(morph(rm, W, H, 'dilate', windowOf(1.4), windowOf(1.4)), W, H);
     for (const a of out) {
       const [x0, y0, x1, y1] = a.box.map(v => Math.trunc(v)), cnt = new Map();
       for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(W - 1, x1); x++) { const l = sc.lab[y * W + x]; if (l) cnt.set(l, (cnt.get(l) || 0) + 1); }
@@ -2903,8 +2956,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   PC.center = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
   PC.gap = (a, b) => Math.hypot(Math.max(0, a[0] - b[2], b[0] - a[2]), Math.max(0, a[1] - b[3], b[1] - a[3]));   // 枠どうしのすき間
   // 仕上がりの範囲(TrimBox。ページの外枠と同じなら外はないので null)と、枠の中心が仕上がりの外か
-  PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 1 || t[1] > 1 || t[2] < B.w - 1 || t[3] < B.h - 1) ? t : null; };
+  PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 0 || t[1] > 0 || t[2] < B.w || t[3] < B.h) ? t : null; };
   PC.outside = (t, b) => { const [x, y] = PC.center(b); return x < t[0] || x > t[2] || y < t[1] || y > t[3]; };
+  // 断裁線に触れるだけの枠は外側。字や図の一部でも印刷面に入る枠は残す。
+  PC.outsideTrim = (t, b) => b[2] <= t[0] || b[0] >= t[2] || b[3] <= t[1] || b[1] >= t[3];
 
   // ---- 字の書かれた位置: 描画の命令(文字を書く命令と、書く位置・書体・字の大きさ・字間・語間・長体・ベースラインの上下)から、字ごとの左右の位置を求める ----
   //   ページの文字データ(pdf.js の getTextContent)には文字列ごとの位置と幅しかなく、字の位置をその幅から割り振ると、欧文の字ごとの幅の違い・
@@ -3086,10 +3141,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     // 仕上がりの範囲(trim)・裁ち落としの範囲(bleed)。PDFに書かれていなければ null
     const bx = page.pcBoxes, vr = r => { const p = vp.convertToViewportRectangle(r); return [Math.min(p[0], p[2]), Math.min(p[1], p[3]), Math.max(p[0], p[2]), Math.max(p[1], p[3])]; };
     const trim = bx && bx.TrimBox ? vr(bx.TrimBox) : null, bleed = bx && bx.BleedBox ? vr(bx.BleedBox) : null;
+    const trimUnreadable = bx?.TrimBox === null;
     //   字の並びは、PDFの中に書かれた順がばらばらのページだけ、字の位置から読む順に並べ直す(layout.js の PC.readingOrder)
-    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items, chars, rotate: vp.rotation });
+    if (!drop.some(Boolean)) return PC.readingOrder({ w: vp.width, h: vp.height, trim, trimUnreadable, bleed, items, chars, rotate: vp.rotation });
     const map = []; let n = 0; drop.forEach((x, k) => { map[k] = x ? -1 : n++; });
-    return PC.readingOrder({ w: vp.width, h: vp.height, trim, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })), rotate: vp.rotation });
+    return PC.readingOrder({ w: vp.width, h: vp.height, trim, trimUnreadable, bleed, items: items.filter((_, k) => !drop[k]), chars: chars.filter(c => !drop[c.it]).map(c => ({ ...c, it: map[c.it] })), rotate: vp.rotation });
   };
 
   // ---- 字の枠を、描画した画像の字の形(インク)に合わせる(表示の枠がずれないように) ----
@@ -3194,26 +3250,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   同じ行でも全角の空白や1字分以上のすき間がある所(「締切日　2027年…」のような見出しと中身)は切る(デザインで別々に配置されることが多いため)
   //   返り値: [[開始, 終了), ...]。大きすぎるまとまりは maxLen 字ごとに切る
   PC.blocksOf = (cs, items, maxLen = 400) => {
-    //   (字の並びは、layout.js の PC.readingOrder で読む順にしてある(書いた順がばらばらのページだけ並べ直す)。その段落(rpara)では切らない: PC.readingOrder の行のかけらは、
-    //   表の1行を書いた順に続けて書いたものを1つにする(行の中の読む順を保つため)ので、表の行どうしが「次の行」で1つの段落になる。それで切ると、
-    //   行の終わりの欄と次の行の始めの欄が1つのまとまりになり、欄を単位に探すチェック(品番と価格の組など)が崩れる(価格・計算のチェックの試験で
-    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の下がる量・間・左右の余裕は
-    //   段落と同じ数。字の大きさの比と、互いにいちばん近いことは見ない))
+    // 読む順と行・欄の境界は layout.js が決める。まとまりは同じ欄か、左右が重なる次の行へつなぐ。
     const out = []; let s = 0, bx = null;
     for (let k = 0; k < cs.length; k++) {
       if (k > s) {
-        const p = items[cs[k - 1].it], q = items[cs[k].it], size = Math.min(p.size, q.size), a = cs[k - 1].box, b = cs[k].box;
-        const spaced = cs[k].brk || (!p.vert && !q.vert && Math.abs((a[1] + a[3]) - (b[1] + b[3])) / 2 < 0.5 * size && b[0] - a[2] >= 0.9 * size);
-        let cont = cs[k - 1].it === cs[k].it && !spaced;
-        if (!cont && !p.vert && !q.vert) {
-          const sameLine = !spaced && Math.abs((p.box[1] + p.box[3]) - (q.box[1] + q.box[3])) / 2 < 0.6 * size && q.box[0] > p.box[0] - size && q.box[0] - p.box[2] < 3 * size;
-          const nextLine = q.box[1] >= p.box[1] + 0.3 * size && q.box[1] - p.box[3] < 1.5 * size && q.box[0] < bx[2] + size && q.box[2] > bx[0] - size;
-          cont = sameLine || nextLine;
-        } else if (!cont && p.vert && q.vert) {
-          const sameCol = Math.abs((p.box[0] + p.box[2]) - (q.box[0] + q.box[2])) / 2 < 0.6 * size && q.box[1] > p.box[1] - size && q.box[1] - p.box[3] < 3 * size;
-          const nextCol = q.box[2] <= p.box[2] - 0.3 * size && p.box[0] - q.box[2] < 1.5 * size && q.box[1] < bx[3] + size && q.box[3] > bx[1] - size;
-          cont = sameCol || nextCol;
-        }
+        const prev = cs[k - 1], curr = cs[k], p = items[prev.it], q = items[curr.it];
+        const flow = PC.textFlow(p, q, prev, curr);
+        const overlap = q.vert ? q.box[1] > p.box[1] - flow.size : q.box[0] > p.box[0] - flow.size;
+        const cont = flow.same ? !flow.field && (p === q || overlap)
+          : !curr.brk && !!p.vert === !!q.vert && PC.nextTextLine(p.box, q.box, bx, flow.size, q.vert);
         if (!cont || k - s >= maxLen) { out.push([s, k]); s = k; bx = null; }
       }
       bx = bx ? union([bx, cs[k].box]) : cs[k].box.slice();
@@ -3949,6 +3994,23 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 'use strict';
 (function () {
   const JOIN = 0.1, SAME = 0.2, FIELD = 1.0;
+  const sameBaseline = (x, y, a, b) => Math.abs(x - y) <= SAME * Math.min(a, b);
+  // PDFの基準線を先に使う。座標がない入力は、文字列の枠が行高の半分より近いかを見る。
+  PC.sameTextLine = (a, b) => {
+    if (a === b) return true;
+    if (!!a.vert !== !!b.vert) return false;
+    if (a.bl != null && b.bl != null) return sameBaseline(a.bl, b.bl, a.size, b.size);
+    const i = a.vert ? 0 : 1;
+    return Math.abs(a.box[i] + a.box[i + 2] - b.box[i] - b.box[i + 2]) / 2 < 0.5 * Math.min(a.size, b.size);
+  };
+  // 字の枠はインクに合わせて縮めることがある。別の文字列の間ではPDFの送り幅を使い、細い字を空白と取り違えない。
+  PC.textFlow = (a, b, p, c) => {
+    const same = PC.sameTextLine(a, b), i = b.vert ? 1 : 0, z = Math.min(a.size, b.size);
+    const gap = a === b ? c.box[i] - p.box[i + 2] : b.box[i] - a.box[i + 2];
+    const split = a !== b && (!same || gap > JOIN * z || gap < -0.5 * z);
+    return { same, word: c.sp || c.brk || split, field: c.brk || same && gap >= FIELD * Math.max(a.size, b.size),
+      gap, size: z };
+  };
   PC.textLayout = B => {
     const toks = [], C = B.chars, I = B.items;
     let cur = null;
@@ -3959,15 +4021,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     };
     C.forEach((c, j) => {
       const it = I[c.it] || {}, p = j ? C[j - 1] : null;
-      let brk = !cur;
-      if (!brk && p.it === c.it) brk = c.sp || c.brk;   // 文字列の中の空白の字
-      else if (!brk) {
-        //   文字列どうしの間: 目に見える空き(送り幅の終わりと次の始まりの間)があるかだけで決める。間に置かれた空白だけの文字列は、
-        //   幅がなければ切れ目にしない(実データで、品番の頭「AAA-」と数字の文字列の間に、幅のない空白が入っていた)
-        const ip = I[p.it] || {}, z = Math.max(1, Math.min(it.size || 1, ip.size || 1));
-        const same = it.bl != null && ip.bl != null && Math.abs(it.bl - ip.bl) <= SAME * z, gap = it.box && ip.box ? it.box[0] - ip.box[2] : Infinity;
-        brk = !(same && gap <= JOIN * z && gap >= -0.5 * z);
-      }
+      const brk = !cur || PC.textFlow(I[p.it] || p, it, p, c).word;
       if (brk) { flush(); cur = { cs: [], bl: it.bl, size: it.size || 1, vert: !!it.vert }; }
       cur.cs.push(j);
     });
@@ -3977,7 +4031,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     let ln = null;
     for (const k of hz) {
       const t = toks[k];
-      if (ln && Math.abs(t.bl - ln.bl) <= SAME * Math.min(t.size, ln.size)) ln.ks.push(k);
+      if (ln && sameBaseline(t.bl, ln.bl, t.size, ln.size)) ln.ks.push(k);
       else { ln = { bl: t.bl, size: t.size, ks: [k] }; lines.push(ln); }
     }
     toks.forEach((t, k) => { if (t.bl == null) lines.push({ bl: null, size: t.size, ks: [k] }); });
@@ -4025,6 +4079,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   (字の大きさの JOIN を超えれば sp、FIELD 以上なら brk)、かけらの頭では、前と別の段落なら brk
   //   返り値: T(chars を並べ直したもの。並べ直す必要がなければそのまま)。chars に rline(行のかけらの番号)・rpara(段落の番号)を付ける
   const NEXT = 1.5, STEP = 0.3, SUP = 0.8, LAYER = 0.8;
+  PC.nextTextLine = (a, b, bounds, z, vert) => vert
+    ? b[2] <= a[2] - STEP * z && a[0] - b[2] < NEXT * z && b[1] < bounds[3] + z && b[3] > bounds[1] - z
+    : b[1] >= a[1] + STEP * z && b[1] - a[3] < NEXT * z && b[0] < bounds[2] + z && b[2] > bounds[0] - z;
   //   2つの字の集まりの、字の並ぶ向きの重なりの長さの合計(a0・a1: 字の並ぶ向きの始まり・終わり)
   const overlap = (A, B, a0, a1) => { let s = 0; for (const j of A) for (const i of B) { const o = Math.min(a1(j), a1(i)) - Math.max(a0(j), a0(i)); if (o > 0) s += o; } return s; };
   PC.readingOrder = T => {
@@ -4053,7 +4110,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const ord = idx.slice().sort((p, q) => key(p) - key(q));
       const groups = []; let g = null;
       for (const j of ord) {
-        if (g && Math.abs(key(j) - g.k) <= SAME * Math.min(sz(j), g.z)) { g.js.push(j); continue; }
+        if (g && sameBaseline(key(j), g.k, sz(j), g.z)) { g.js.push(j); continue; }
         g = { k: key(j), z: sz(j), js: [j] }; groups.push(g);
       }
       for (const G of groups) {
@@ -4091,8 +4148,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const nextOf = (a, c) => {
       if (a.o !== c.o || a.o === 'r' || c.z < SUP * a.z || c.z > a.z / SUP) return false;
       const z = Math.max(a.z, c.z);
-      if (a.o === 'h') return c.b[1] >= a.b[1] + STEP * z && c.b[1] - a.b[3] < NEXT * z && c.b[0] < a.b[2] + z && c.b[2] > a.b[0] - z;
-      return c.b[2] <= a.b[2] - STEP * z && a.b[0] - c.b[2] < NEXT * z && c.b[1] < a.b[3] + z && c.b[3] > a.b[1] - z;
+      return PC.nextTextLine(a.b, c.b, a.b, z, a.o === 'v');
     };
     //   段落の「次の行」の組(互いにいちばん近いものだけ)。xs: 使うかけら
     //   候補は、上下(縦組みは左右)の位置で並べた中の、次の行になりうる範囲だけを見る(次の行は字の大きさが SUP 倍から 1/SUP 倍なので、
@@ -4134,7 +4190,32 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const ordered = (L0.length < 5 || follow >= (expect + L0.length) / 2) && (cp < 20 || adj >= 0.5 * cp);
     const ro = { follow, pairs: L0.length, adj, charPairs: cp, ordered };   // 書いた順が使えるかの数(調べるとき・知らせに使う)
     //   書いた順が使えるページは、書いた順のまま読む(並べ直さない。行・段落も組み立てない)
-    if (ordered) return { ...T, ro };
+    if (ordered) {
+      const rows = new Map(), count = new Map();
+      for (const c of C) count.set(c.it, (count.get(c.it) || 0) + 1);
+      for (const x of S) if (x.o === 'h') {
+        if (!rows.has(x.row)) rows.set(x.row, []);
+        rows.get(x.row).push(...x.js);
+      }
+      let out = null;
+      for (const row of rows.values()) {
+        // 字を1字ずつ置いた行だけ位置を優先する。文字列単位で書かれた行は、元の順を保つ。
+        if (!row.every(j => count.get(C[j].it) === 1 && near(sz(row[0]), sz(j)))) continue;
+        const js = row.slice().sort((a, b) => C[a].box[0] - C[b].box[0]);
+        const at = row.slice().sort((a, b) => a - b);
+        // 縦書きを横向きの字の列として描くPDFでは、同じ高さの字が別々の列に属していて間に他の字がある。
+        // 書いた順で他の行の字をはさまないと確かめられたときだけ、その行の中で並べ替える。
+        if (at.at(-1) - at[0] + 1 !== at.length || js.every((j, i) => j === at[i])) continue;
+        // 文字が重なる段や、字幅に比べて広い空きのある欄は、局所的に並べ替えられる単一行とみなさない。
+        if (js.some((j, i) => { if (!i) return false; const p = js[i - 1], gap = C[j].box[0] - C[p].box[2]; return gap < -JOIN * sz(j) || gap > NEXT * sz(j); })) continue;
+        if (!out) out = C.slice();
+        js.forEach((j, i) => {
+          const p = i ? js[i - 1] : -1, c = C[j], flow = p < 0 ? null : PC.textFlow(itm(p), itm(j), C[p], c);
+          out[at[i]] = { ...c, sp: !!flow && flow.gap > JOIN * flow.size, brk: !!flow && flow.field };
+        });
+      }
+      return { ...T, chars: out || C, ro };
+    }
     //   書いた順がばらばらのページ: 同じ基準線の上で、字の並ぶ向きにとなり合うかけらをつなぐ(かけらは基準線の組ごとに、並ぶ向きの順に作ってある)
     const live = S.map(() => true);
     for (let t = 1; t < S.length; t++) {
@@ -4271,9 +4352,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const m = 2, box = [R.box[0] - m, R.box[1] - m, R.box[2] + m, R.box[3] + m], k = dpi / 72;
     const c = await PC.renderRegion(doc, q, box, dpi);
     if (c.width < 8 || c.height < 8) { c.width = c.height = 0; return []; }
-    const w = await worker(R.vert); if (!w) { c.width = c.height = 0; return []; }
-    const r = await w.recognize(c, {}, { blocks: true, text: false });
-    c.width = c.height = 0;   // 描いた所の置き場をすぐ手放す
+    const w = await worker(R.vert); if (!w) { c.width = c.height = 0; return null; }
+    let r;
+    try { r = await w.recognize(c, {}, { blocks: true, text: false }); }
+    catch (e) { return null; }
+    finally { c.width = c.height = 0; }   // 描いた所の置き場をすぐ手放す
     const lines = [];
     for (const bl of r.data.blocks || []) for (const p of bl.paragraphs) for (const l of p.lines) {
       const cs = [];
@@ -4297,7 +4380,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const same = (a, b) => a === b || (() => { const s = altOf(a); return !!s && s.has(PC.fold(b)); })();
   const lcs = (a, b) => { const A = [...a].map(PC.fold), B = [...b].map(PC.fold); let prev = new Uint16Array(B.length + 1); for (const x of A) { const cur = new Uint16Array(B.length + 1); for (let j = 1; j <= B.length; j++) cur[j] = same(x, B[j - 1]) ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]); prev = cur; } return prev[B.length]; };
   PC.ocrAugment = async (doc, q, B, img, targets, step = () => {}, max = 30) => {
-    if (!PC.ocrAvailable() || !targets || !targets.length) return 0;
+    if (!targets || !targets.length) return 0;
+    const issues = B.ocrIssues || (B.ocrIssues = []);
+    const issue = (reason, box) => {
+      if (!issues.some(x => x.reason === reason && (x.box === box || x.box && box && x.box.every((v, i) => v === box[i])))) issues.push({ reason, box });
+    };
     const grow = (a, r) => { const m = r * Math.max(a[2] - a[0], a[3] - a[1], 12); return [a[0] - m, a[1] - m, a[2] + m, a[3] + m]; };
     const meet = (b, a) => b[0] < a[2] && b[2] > a[0] && b[1] < a[3] && b[3] > a[1];
     const live = a => B.chars.reduce((n, c) => { const x = (c.box[0] + c.box[2]) / 2, y = (c.box[1] + c.box[3]) / 2; return n + (!c.ocr && x >= a[0] && x <= a[2] && y >= a[1] && y <= a[3] ? 1 : 0); }, 0);
@@ -4307,15 +4394,21 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       return !t.box || live(t.box) <= 0.2 * n;   // その辺りに文字データの字がある: ふつうの直し
     });
     if (!todo.length) return 0;
+    if (!PC.ocrAvailable()) {
+      for (const t of todo) issue('OCRの部品を読み込めなかった', t.box);
+      return 0;
+    }
     if (!B.ocrCand) { img = img || await PC.renderPage(doc, q, PC.DPI, false); B.ocrCand = PC.noTextRegions(img, B, img.w / B.w); B.ocrRead = new Map(); B.ocrAdded = new Set(); }
     if (!B.ocrCand.length) return 0;
     const wants = new Map();   // 候補 → 見当たらない字の一覧
     const add = (R, t) => { if (!wants.has(R)) wants.set(R, []); wants.get(R).push(t); };
+    const ranked = todo.some(t => !t.box) ? B.ocrCand.slice().sort((a, b) => b.ink - a.ink) : [];
     for (const t of todo) {
-      if (!t.box) { B.ocrCand.slice().sort((a, b) => b.ink - a.ink).slice(0, max).forEach(R => add(R, t.text)); continue; }
+      if (!t.box) { ranked.slice(0, max).forEach(R => add(R, t.text)); continue; }
       const a = grow(t.box, 0.3);
       for (const R of B.ocrCand) if (meet(R.box, a)) add(R, t.text);
     }
+    for (const R of ranked.slice(max)) if (!wants.has(R) && !B.ocrRead.has(R)) issue('OCRの候補数の上限', R.box);
     if (!wants.size) return 0;
     let added = 0, first = true;
     //   読み終えたら、文字を読む部品(Tesseract の作業者)を閉じる(作業者は、読んだ画像の大きさに合わせて広げたメモリを手放さないため。
@@ -4323,15 +4416,19 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     try {
     for (const [R, ws] of wants) {
       if (!B.ocrRead.has(R)) { if (first) { step('文字データのない所を読み取っています（OCR）'); first = false; } B.ocrRead.set(R, await readRegion(doc, q, R)); await PC.tick(); }
-      for (const l of B.ocrRead.get(R)) {
-        if (B.ocrAdded.has(l)) continue;
+      const lines = B.ocrRead.get(R);
+      if (lines === null) { issue('OCRを開始できなかった', R.box); continue; }
+      let usable = false;
+      for (const l of lines) {
+        if (B.ocrAdded.has(l)) { usable = true; continue; }
         const n = [...l.s].length, best = Math.max(...ws.map(w => lcs(l.s, w)));
         if (best < 2 || best < 0.5 * n) continue;   // 見当たらない字と似ていない読み取り(図・アイコン・読み違い)は使わない
-        B.ocrAdded.add(l);
+        usable = true; B.ocrAdded.add(l);
         const it = B.items.length;
         B.items.push({ s: l.s, box: l.box, vert: l.vert, size: l.vert ? l.box[2] - l.box[0] : l.box[3] - l.box[1], font: '', ocr: true });
         for (const c of l.chars) for (const ch of [...c.c]) { B.chars.push({ c: ch, k: PC.fold(ch), box: c.box, it, brk: false, sp: false, ocr: true, conf: c.conf, alt: altOf(ch) }); added++; }
       }
+      if (!usable) issue('照合に使える文字をOCRで読めなかった', R.box);
     }
     } finally { await PC.ocrRelease(); }
     return added;
@@ -4360,7 +4457,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       for (let i = a; i < e; i++) {
         if (skip.has(B.chars[i].it) || B.chars[i].ocr) continue;   // OCR で読んだ字(読み違いがあり得る)は、成果物だけのチェックでは読まない
         const c = B.chars[i].c;
-        if (s.length === n0 || (p.it !== B.chars[i].it && B.chars[i].box[1] > p.box[3] - 0.3 * (p.box[3] - p.box[1]))) ls.add(s.length);
+        if (s.length === n0 || !PC.sameTextLine(B.items[p.it], B.items[B.chars[i].it])) ls.add(s.length);
         p = B.chars[i];
         for (let k = 0; k < c.length; k++) { s += c[k]; at.push(i); }
       }
@@ -4379,7 +4476,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字か、ほかのページの同じ高さに同じ形の文字があるもの)は除く
   //   切れ端と仕上がりの外の文字は、ほかのチェック(かっこの対応など)では読まない
   const inside = (b, r, m) => b[0] >= r[0] - m && b[1] >= r[1] - m && b[2] <= r[2] + m && b[3] <= r[3] + m;
-  const apart = (b, r) => b[2] <= r[0] || b[0] >= r[2] || b[3] <= r[1] || b[1] >= r[3];
+  const apart = (b, r) => PC.outsideTrim(r, b);
   const SLUG = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b|\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}|\d{1,2}:\d{2}/i;
   const EDGE = { cut: 'ページの端で文字が切れています（データの切れ端が残っていないか確認してください）', out: '仕上がりの外に文字があります（断裁で落ちます。データの切れ端が残っていないか確認してください）', trim: '仕上がり線にかかって、文字が断裁で切れます' };
   function edges(pages) {
@@ -5179,12 +5276,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const c = B.chars[i];
         if (skip.has(c.it) || c.ocr) continue;
         if (p) {
-          // 同じ文字列のまとまりの中は元の空白だけで切る(字の枠は描画に合わせて縮めてあり、字の間のすきまは語の切れ目にならない)。
-          //   まとまりの間は、行が変わるか、字の大きさの2割より広いすきまで切る
-          const h = Math.max(1, Math.min(p.box[3] - p.box[1], c.box[3] - c.box[1])), size = (B.items[c.it] || {}).size || h;
-          const same = Math.min(p.box[3], c.box[3]) - Math.max(p.box[1], c.box[1]) > 0.3 * h;
-          if (p.it !== c.it && !same && p.c === '-' && /[A-Za-z]/.test(s[s.length - 2] || '') && /[a-z]/.test(c.c)) { s = s.slice(0, -1); at.pop(); }
-          else if (c.sp || (p.it !== c.it && (!same || c.box[0] - p.box[2] > 0.2 * size))) { s += ' '; at.push(-1); }
+          const flow = PC.textFlow(B.items[p.it], B.items[c.it], p, c);
+          if (!flow.same && p.c === '-' && /[A-Za-z]/.test(s[s.length - 2] || '') && /[a-z]/.test(c.c)) { s = s.slice(0, -1); at.pop(); }
+          else if (flow.word) { s += ' '; at.push(-1); }
         }
         for (const ch of c.c) { s += ch; at.push(i); }
         p = c;
@@ -5248,16 +5342,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (!js.length) return;
       out.push({ q: P[n].q, box: PC.union(js.map(j => P[n].B.chars[j].box)), kind, level, show: s.substr(i, len), want, msg, ctx: [s.slice(Math.max(0, i - 12), i).replace(/^.*\n/s, ''), s.slice(i + len, i + len + 12).replace(/\n.*$/s, '')] });
     };
-    // 成果物全体での語の数(何度も出てくる辞書にない語は、商品名・固有名詞として読まない)
-    const cnt = new Map();
-    views.forEach(v => { for (const m of v.s.matchAll(/[A-Za-z]+/g)) cnt.set(m[0].toLowerCase(), (cnt.get(m[0].toLowerCase()) || 0) + 1); });
+    const suggestions = new Map();
     // 年(年の書いていない英語の日付は、成果物にいちばん多く出てくる年で計算する)
     const years = new Map(); views.forEach(v => { for (const m of v.s.matchAll(/(?<!\d)(19|20)\d{2}(?!\d)/g)) years.set(+m[0], (years.get(+m[0]) || 0) + 1); });
     const yDoc = [...years].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0], now = new Date().getFullYear();
 
     views.forEach(({ s }, n) => {
       // 辞書にない語(つづりの誤り?)。ハイフンでつないだ語は分けて調べる。2字以下・大文字だけの5字以下(略語)・途中に大文字がある語(商品名)・数字に続く語(品番)、
-      //   成果物に3回以上出てくる語・カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
+      //   カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
       for (const m of s.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*/g)) {
         const prev = s[m.index - 1] || '', next = s[m.index + m[0].length] || '';
         if (/[0-9_#@&]/.test(prev) || /[0-9_@]/.test(next) || (prev === '-' && /\d/.test(s[m.index - 2] || '')) || (next === '-' && /\d/.test(s[m.index + m[0].length + 1] || ''))) continue;
@@ -5270,8 +5362,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           if (w.replace(/'/g, '').length < 3 || /[a-z][A-Z]/.test(w) || (isAll(w) && w.length <= 5) || known(w)) continue;
           if (/'/.test(w) && known(w.split("'")[0])) continue;
           if ((isCap(w) || isAll(w)) && ROMAJI.test(w.toLowerCase())) continue;
-          if ((cnt.get(w.toLowerCase().replace(/'.*$/, '')) || 0) >= 3) continue;
-          const want = suggest(w);
+          if (!suggestions.has(w)) suggestions.set(w, suggest(w));
+          const want = suggestions.get(w);
           push(n, at0, w.length, 'spell', 'check', want, `辞書にない英単語です（つづりの誤りでないか確認。固有名詞・商品名なら問題ありません）${want ? `。候補：「${want}」` : ''}`);
         }
       }
@@ -5530,21 +5622,18 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     // 商品の行で多く埋まっている列のうち、成果物に載らない列の数(商品マスタの一部の列だけを載せた表かどうかの目安)
     const filled = []; for (let c = 0; c < nc; c++) if (c !== kc && exact.filter(r => norm(r.row.cells[c] || '')).length >= 0.5 * exact.length) filled.push(c);
     const hidden = filled.filter(c => !fields.some(f => f.c === c)).length;
-    // 5) 商品ごとの結果: 型の所の値が表の値と合うか(品番が2か所以上で見つかったときは、どれかで合えばよい)
+    // 型の所に値を持つ品番の出現を1件ずつ照合する。値の欄のない本文中の参照は、ほかに商品行があれば除く。
     for (const r of R) {
       r.diffs = [];
       if (!r.anchors.length) continue;
-      for (const f of fields) {
-        const w = cellVal(f.kind, r.row.cells[f.c]);
-        if (w == null) continue;
-        let got = null, okv = false;
-        for (const a of r.anchors) {
-          const xs = valueAt(f, a, w);
-          if (xs.some(x => x.v === w)) { okv = true; break; }
-          //   (数・範囲・数の並びの列は、比べた値の形(桁区切りなし)で示す。字の列は、成果物の字のまま)
-          if (!got && xs.length) { const x = xs[0]; got = { t: f.kind === 'text' ? x.t : String(x.v), box: boxAt(a.p, x.i, x.n), p: a.p }; }
-        }
-        if (!okv) r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got });
+      const want = fields.map(f => ({ f, w: cellVal(f.kind, r.row.cells[f.c]) })).filter(x => x.w != null);
+      const rows = r.anchors.map(anchor => ({ anchor, cells: want.map(({ f, w }) => ({ f, w, xs: valueAt(f, anchor, w) })) }));
+      const hits = rows.filter(row => row.cells.some(x => x.xs.length));
+      for (const { anchor, cells } of hits.length ? hits : rows.slice(0, 1)) for (const { f, w, xs } of cells) {
+        if (xs.some(x => x.v === w)) continue;
+        const x = xs[0];
+        const got = x ? { t: f.kind === 'text' ? x.t : String(x.v), box: boxAt(anchor.p, x.i, x.n), p: anchor.p } : null;
+        r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got, anchor });
       }
     }
     //   成果物にだけある品番: 表の品番と同じ形(英字と数字の両方を含む形)の、品番が続く所まるごとの字の並びで、どの行にも当てていないもののうち、
@@ -5628,14 +5717,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const tr = PC.trimOf(B), s = [], at = [], bnd = [], soft = [];
     let prev = null, gap = false, ns = null;
     B.chars.forEach((c, j) => {
-      if (c.ocr || (tr && PC.outside(tr, c.box))) return;
+      if (c.ocr || (tr && PC.outsideTrim(tr, c.box))) return;
       if (!c.c.trim()) { gap = true; prev = c; return; }   // 空白の字(全角の空白など)のあとは語の切れ目
-      const b = c.box, h = Math.max(1, b[3] - b[1]);
-      const cut = !prev || gap || c.sp || c.brk || Math.abs((b[1] + b[3]) - (prev.box[1] + prev.box[3])) / 2 > 0.5 * h || b[0] - prev.box[2] > 0.3 * h || prev.box[0] - b[2] > 0.3 * h;
-      //   (字の枠は描いた字の形に合わせてあり、字によっては小さくつぶれるため、同じ行かどうかと語の間の幅は、文字列(item)の枠で見る)
-      const ib = B.items[c.it] && B.items[c.it].box, nb = ns && B.items[ns.it] && B.items[ns.it].box, ih = ib ? Math.max(1, ib[3] - ib[1]) : h;
-      const same = !!ns && (c.it === ns.it || (!!ib && !!nb && Math.abs((ib[1] + ib[3]) - (nb[1] + nb[3])) / 2 <= 0.3 * ih));
-      const sft = cut && same && !c.brk && b[0] - ns.box[2] >= -0.1 * ih && b[0] - ns.box[2] <= 0.8 * ih;
+      const flow = ns && PC.textFlow(B.items[ns.it], B.items[c.it], ns, c);
+      const cut = !prev || gap || flow.word;
+      // 同じ行で字の大きさ1つ分より狭い空きは欄の境界にしない。
+      const sft = cut && flow && flow.same && !flow.field && flow.gap >= 0;
       let first = true;   // 字の並びの位置は UTF-16 の単位で数える(indexOf の位置とそろえる。「𠮷」のような字があっても位置がずれない)
       for (const ch of low(c.c)) if (ch.trim()) for (let u = 0; u < ch.length; u++) { s.push(ch[u]); at.push(j); bnd.push(first && cut); soft.push(first && sft); first = false; }
       prev = c; gap = false; ns = c;
@@ -5673,12 +5760,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // 字の行(仕上がりの内側)。1字ずつ置かれた縦組みの字は、1字ずつの行になる
   //   高さは文字列(item)の枠で見る(字の枠は描いた字の形に合わせて縮めてあり、「h」「a」「.」で高さが違うため)
   function linesOf(P) {
-    const B = P.B, yb = j => B.items[B.chars[j].it].box, js = [...new Set(P.at)].sort((a, b) => { const p = yb(a), q = yb(b); return (p[1] + p[3]) - (q[1] + q[3]) || B.chars[a].box[0] - B.chars[b].box[0]; }), out = [];
+    const B = P.B, item = j => B.items[B.chars[j].it], yb = j => item(j).box, js = [...new Set(P.at)].sort((a, b) => { const p = yb(a), q = yb(b); return (p[1] + p[3]) - (q[1] + q[3]) || B.chars[a].box[0] - B.chars[b].box[0]; }), out = [];
     for (const j of js) {
       const ib = yb(j), b = [B.chars[j].box[0], ib[1], B.chars[j].box[2], ib[3]], h = Math.max(1, b[3] - b[1]), cy = (b[1] + b[3]) / 2;
-      const ln = out.find(l => Math.abs(l.cy - cy) < 0.5 * Math.min(h, l.h) && b[0] - l.x1 < 3 * h && l.x0 - b[2] < 3 * h);
+      const ln = out.find(l => PC.sameTextLine(l.item, item(j)) && b[0] - l.x1 < Math.max(l.item.size, item(j).size) && l.x0 - b[2] < Math.max(l.item.size, item(j).size));
       if (ln) { ln.js.push(j); ln.x0 = Math.min(ln.x0, b[0]); ln.x1 = Math.max(ln.x1, b[2]); }
-      else out.push({ js: [j], cy, h, x0: b[0], x1: b[2] });
+      else out.push({ js: [j], cy, h, x0: b[0], x1: b[2], item: item(j) });
     }
     return out;
   }
@@ -5712,7 +5799,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const steps = cs.slice(1).map((b, k) => cy(b) - cy(cs[k]));
     if (steps.some(d => d < 0.6 * W || d > 2.5 * W)) return null;   // 1字ずつ上から下へ並ぶ
     const step = steps.slice().sort((a, b) => a - b)[steps.length >> 1];
-    const free = []; B.chars.forEach((c, j) => { const b = c.box; if (!P.mark[j] && !c.ocr && c.c.trim() && !(P.tr && PC.outside(P.tr, b)) && Math.abs(cx(b) - x0) <= 0.3 * W && sz(b) >= 0.25 * W && sz(b) <= 1.5 * W) free.push(j); });
+    const free = []; B.chars.forEach((c, j) => { const b = c.box; if (!P.mark[j] && !c.ocr && c.c.trim() && !(P.tr && PC.outsideTrim(P.tr, b)) && Math.abs(cx(b) - x0) <= 0.3 * W && sz(b) >= 0.25 * W && sz(b) <= 1.5 * W) free.push(j); });
     const walk = (y, dir) => { const out = []; for (let k = 0; k < 8; k++) { const t = y + dir * step, j = free.find(j => !out.includes(j) && Math.abs(cy(B.chars[j].box) - t) <= 0.35 * step); if (j == null) break; out.push(j); y = cy(B.chars[j].box); } return out; };
     return { up: walk(cy(cs[0]), -1).reverse(), down: walk(cy(cs[cs.length - 1]), 1) };
   }
@@ -6022,9 +6109,37 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const got = new Set(G.filter(g => g.t === t).map(g => g.r)), rest = t.recs.filter(r => !got.has(r));
       if (rest.length && got.size >= 0.5 * t.recs.length) missing.push({ t, rows: rest });
     }
-    //   列ごとの数え切り(結果のお知らせに出す): 値のある行の数・成果物に値が見つかった行の数・載る列とみなしたか
-    const cols = [...byCol].map(([k, v]) => ({ t: v.t, label: v.label, n: v.rs.size, hit: v.hit.size, printed: printed.has(k) }));
-    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
+    // 元の表から列を数える。1字の値や見出しのない列も、照合候補から外したことが分かるようにする。
+    const cols = [], placeholders = [];
+    for (const t of new Set(G.map(g => g.t))) for (let c = 0; c < t.sheet.cols.length; c++) {
+      const label = t.label(c) || `${t.sheet.cols[c]}列`;
+      const gs = G.filter(g => g.t === t && String(g.r.row.cells[c] ?? '').trim());
+      const key = t.sheet.name + ':' + c, v = byCol.get(key), hit = v?.hit.size || 0;
+      if (!gs.length || printed.has(key)) continue;
+      const example = String(gs[0].r.row.cells[c]).trim();
+      let reason = !v ? '候補外' : hit ? '紙面で見つからない行が多い' : '紙面で見つからない';
+      // 見出しに続く値が同じ位置にあり、各行の元の値と合わないときは、列の値を差し込み忘れた可能性がある。
+      // 見出しが確認できない共通の文字は、どの列か分からないので列のお知らせにとどめる。
+      const title = nz(label), hits = [];
+      if (!hit && title && t.fieldCols.includes(c)) for (const g of gs) {
+        const row = [];
+        for (const P of g.pages) for (const h of findAtom(P, { k: title })) {
+          const head = charsOf(P, h), ln = P.slotOf.get(head[0]);
+          if (!ln || P.multi || ln.js[0] !== head[0] || !head.every(j => P.slotOf.get(j) === ln)) continue;
+          const js = ord(P, ln.js.filter(j => !head.includes(j)));
+          const show = txt(P, js).replace(/^[：:＝=]+/, '').trim();
+          if (show) row.push({ P, ln, js, show });
+        }
+        if (row.length === 1) hits.push(row[0]);
+      }
+      if (hits.length === gs.length && hits.length >= 2 && hits.every(x => nz(x.show) === nz(hits[0].show) && sameSlot(x.ln, hits[0].ln))
+        && gs.every(g => nz(g.r.row.cells[c]) !== nz(hits[0].show))) {
+        reason = '全件不一致';
+        placeholders.push({ t, label, example, hits });
+      }
+      cols.push({ t, label, example, n: gs.length, hit, reason, printed: false });
+    }
+    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, placeholders, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
   };
   PC.mergeBox = boxOfJs;
 })();
@@ -6698,18 +6813,20 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       //   どの字形・画像にも当たらない(字形のまとまりが大きいときの一部だけ・字のない所に引いたものなど)ものも捨てず、位置で照合する
       else an.push({ kind: 'area', ...base });
     }
-    //   テキストボックスの注釈(全体指示でないもの): 打ち込んだ文字を、同じ行の近く(横に 120画素＝約15mm 以内)の、まだコメントのない指示に添える
+    //   テキストボックスの注釈(全体指示でないもの): 打ち込んだ文字を、同じ行の近く(行高の4倍以内)の、まだコメントのない指示に添える
     //   (取り消し線の横に直す文字を打ち込んだもの)。なければ、その枠を指示の所とする(描画は赤字の印として読んでいない: PC.typedNote)
     for (const n of notes) {
       if (!PC.typedNote(n)) continue;
       const vo = a => Math.min(a.box[3], n.box[3]) - Math.max(a.box[1], n.box[1]), gx = a => Math.max(0, a.box[0] - n.box[2], n.box[0] - a.box[2]);
-      const near = an.filter(a => a.note === undefined && vo(a) >= 0.5 * Math.min(a.box[3] - a.box[1], n.box[3] - n.box[1]) && gx(a) <= 120).sort((x, y) => gx(x) - gx(y))[0];
+      // 4行高までを隣の書き込みとする。指示が細い線なら、線の太さからではなく当たった字から行高を求める。
+      const height = a => Math.max(a.box[3] - a.box[1], ...[...(a.toks || [])].map(j => ot[j].box[3] - ot[j].box[1]));
+      const near = an.filter(a => a.note === undefined && vo(a) >= 0.5 * Math.min(a.box[3] - a.box[1], n.box[3] - n.box[1]) && gx(a) <= 4 * height(a)).sort((x, y) => gx(x) - gx(y))[0];
       if (near) near.note = n.text;
       else an.push({ kind: 'area', how: 'テキスト(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text });
     }
-    //   付箋(テキストの注釈)のコメントも指示として読む(返信はつなげてある)。同じ所にほかの指示があれば、そちらに任せる
+    //   付箋も指示として読む。返信は上でつないであり、重なる別の付箋は独立した指示として残す。
     for (const n of notes) {
-      if (n.type !== 'Text' || !String(n.text || '').trim() || an.some(a => ov(a.box, n.box, 4))) continue;
+      if (n.type !== 'Text' || !String(n.text || '').trim()) continue;
       an.push({ kind: 'area', how: '付箋(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text, thread: !!n.thread });
     }
     for (const a of an) if (a.note === undefined) a.note = (notes.find(n => n.type !== 'Caret' && n.type !== 'Text' && !PC.ANN_SHAPE.has(n.type) && ov(n.box, a.box, 8)) || {}).text || (notes.find(n => n.type === 'Caret' && ov(n.box, a.box, 2)) || {}).text || '';
@@ -7068,7 +7185,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     mergeNumbers(ch, sp.ot, oc, sp.nt, nc);
     describe(ch, sp.ot, sp.ol, sp.nt, sp.nl, oc, nc);
     let tmov = [];
-    if (digital && nref) { step('文字データを比べています', 0.85); const tx = await textDiffChanges(src, p, A, s, sp, ch, nref); if (tx) tmov = tx.moved; }
+    if (digital && nref) {
+      step('文字データを比べています', 0.85);
+      const tx = await textDiffChanges(src, p, A, s, sp, ch, nref);
+      if (tx) tmov = tx.moved;
+    }
     if (window.__pcDebug && typeof window.__pcDebug === 'object') window.__pcDebug.scan = { ot: sp.ot.map(t => t.box), nt: sp.nt.map(t => t.box), oc, nc, ch: ch.map(c => ({ oi: c.oi, nj: c.nj, show: c.show })) };
     ch.push(...layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs));
     step('写真・図版を比べています', 0.86); await PC.tick();
@@ -7363,7 +7484,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     let blocks = noText ? [] : PC.collatePage(A, nq.B, pr, pr.free ? nq.usedFree : nq.used, nq.notes);
     // 原稿の字が成果物に見当たらない所の近くに、文字データのない文字らしい所(アウトライン化・画像の文字)があれば、そこだけ OCR で
     //   読んだ字を足して照合し直す(位置の手がかりのない原稿は、ページの候補のうちインクの多いものから)
-    if (!noText && PC.ocrAvailable && PC.ocrAvailable()) {
+    if (!noText && PC.ocrAugment) {
       const added = await PC.ocrAugment(nq.doc, nq.q, nq.B, null, missAreas(A, blocks, pr.free ? null : pr.Tt || pr.T), s => step(s, 0.5));
       if (added) {
         growUsed(nq);
@@ -7415,7 +7536,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       };
       // 字のまとまり(item)ごとに、使われなかった字をまとめる。近いまとまりどうしはつなげる
       //   仕上がり(トンボ)の外の字と内側の字は、別の件にする(ページ情報などを、外の項目として隠せるように)
-      const tr = PC.trimOf(B), side = b => !!tr && PC.outside(tr, b);
+      const tr = PC.trimOf(B), side = b => !!tr && PC.outsideTrim(tr, b);
       const groups = [];
       B.items.forEach((it, idx) => {
         const js = []; B.chars.forEach((c, j) => { if (c.it === idx && !used[j] && !usedFree[j] && !c.ocr) js.push(j); });   // OCR の字は、原稿に当たらなければ出さない(図や飾りの読み違いのことがある)
@@ -7509,6 +7630,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           : x.extra ? `同じ作りのほかのページ（${x.n}ページ）では、この位置の字はすべて差し込みの元の表の値です。「${x.show}」は元の表にない字なので、増えた字でないか確認してください`
           : `同じ作りのほかのページ（${x.n}ページ）では「${x.want}」です。差し込みの元の表にない字なので、ページごとに違う理由がないか確認してください`);
         d.jf = res.tmpl.filter(x => x.P === Pg).map(x => ({ q: Pg.q, kind: 'tmpl', level: 'check', show: x.show, want: x.extra ? '' : x.want, msg: tmsg(x), ctx: ['', ''], nbox: px(x.box || PC.mergeBox(Pg.B, x.js)), more: [] }));
+        for (const x of res.placeholders) {
+          const h = x.hits[0];
+          if (h.P !== Pg) continue;
+          const more = x.hits.slice(1).filter(y => y.P === Pg).map(y => px(PC.mergeBox(Pg.B, y.js)));
+          d.jf.push({ q: Pg.q, kind: 'tmpl', level: 'check', show: h.show, want: '', msg: `「${x.label}」は${x.hits.length}件とも「${h.show}」で、表の値（例「${x.example}」）と合いません。仮の文字が残っていないか確認してください`, ctx: ['', ''], nbox: px(PC.mergeBox(Pg.B, h.js)), more });
+        }
         entries.push(d);
       }
     }
@@ -7523,8 +7650,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (res.multi) warn.push(`成果物の${res.multi}ページは、1ページに2件以上の行が載っているようです。差し込み印刷の照合は1ページ1件（表・裏）のものだけに対応しているため、2件目以降の行は照合していません（「成果物に見当たらない行」として知らせることがあります）`);
     //   照合しなかった列(値のある行の3割未満でしか成果物に見つからず、成果物に載らない列とみなしたもの)を、列ごとに数えて知らせる
     //   (表のすべての行で書き方が違う列(電話番号の区切りなど)も、ここに入る。黙って照合から外さない)
-    const skipped = (res.cols || []).filter(c => !c.printed && c.n);
-    if (skipped.length) warn.push(`${names(new Set(skipped.map(c => c.t.sheet)))}のうち、成果物に載らない列とみなして照合していない列があります：${skipped.map(c => `${c.label}（値のある${c.n}行のうち、成果物に見つかった行 ${c.hit}）`).join('、')}。載るはずの列なら、成果物での書き方が表と違わないか確認してください`);
+    for (const c of res.cols) warn.push(`${sheets.get(c.t.sheet).label}の「${c.label}」（例「${c.example}」）は列として照合していません（${c.reason}、表の値が見つかった行 ${c.hit}/${c.n}）`);
     for (const m of res.missing) warn.push(`${sheets.get(m.t.sheet).label}の${m.rows.length}行（${m.rows.slice(0, 8).map(r => r.rn).join('・')}${m.rows.length > 8 ? 'ほか' : ''}行目）は、成果物に見当たりませんでした（作らないものなら問題ありません）`);
   }
   // 差し込み印刷の行ごとの照合の項目: 値が違う・見当たらない値。すべて一致したページは、まとめて1件(一覧には出さない)
@@ -7612,14 +7738,19 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const main = qs.sort((a, b) => qs.filter(q => q === b).length - qs.filter(q => q === a).length)[0];
       const entries = new Map();
       for (const r of res.records) {
-        const [vi, box] = where.get(r) || [0, null], q = qOf(r) ?? main, key = vi + ':' + q;
-        if (!entries.has(key)) {
-          const right = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
-          // 原稿のある範囲(旧版との比べ合わせで使う): このページで見つかった品番のまわり
-          const bs = res.records.flatMap(r => r.anchors.filter(a => a.p.q === q).map(a => a.box)), u = bs.length ? PC.union(bs) : null, B = JP[q].B, m = 0.1 * Math.hypot(B.w, B.h);
-          entries.set(key, { kind: 'records', q, src: x.src, label: sh.name, res, recs: [], cov: u && [u[0] - m, u[1] - m, u[2] + m, u[3] + m], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: thumbs[vi], right } });
+        const [vi, box] = where.get(r) || [0, null], primary = qOf(r) ?? main;
+        const qs = new Set([primary, ...r.diffs.map(d => d.anchor.p.q)]);
+        for (const q of qs) {
+          const key = vi + ':' + q;
+          if (!entries.has(key)) {
+            const right = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
+            // 原稿のある範囲(旧版との比べ合わせで使う): このページで見つかった品番のまわり
+            const bs = res.records.flatMap(r => r.anchors.filter(a => a.p.q === q).map(a => a.box)), u = bs.length ? PC.union(bs) : null, B = JP[q].B, m = 0.1 * Math.hypot(B.w, B.h);
+            entries.set(key, { kind: 'records', q, src: x.src, label: sh.name, res, recs: [], cov: u && [u[0] - m, u[1] - m, u[2] + m, u[3] + m], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: thumbs[vi], right } });
+          }
+          const view = { ...r, fuzzy: q === primary ? r.fuzzy : null, diffs: r.diffs.filter(d => d.anchor.p.q === q) };
+          entries.get(key).recs.push({ r: view, box, badElsewhere: r.diffs.length > view.diffs.length });
         }
-        entries.get(key).recs.push({ r, box });
       }
       //   成果物にだけある品番(1件の組になっているもの)も出す(その成果物のページの最初の結果のページに)
       for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
@@ -7634,7 +7765,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // 商品ごとの照合の項目
   function recordFindings(d, p, add) {
     const k = PC.S, px = b => b && b.map(v => v * k), res = d.res, ok = [], gone = [];
-    for (const { r, box } of d.recs) {
+    for (const { r, box, badElsewhere } of d.recs) {
       const ref = `${r.row.rn}行目`;
       if (!r.anchors.length) { gone.push({ r, box }); continue; }
       if (r.fuzzy) {   // かぎがそのままは見つからず、1字違いがある
@@ -7642,12 +7773,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         Object.assign(f, { segs: charSegs(r.key, r.fuzzy.t), same: false, pboxes: [px(box)], pnboxes: [px(r.fuzzy.box)], ref, rec: { kind: 'key', field: res.key.label, want: r.key, got: r.fuzzy.t } });
       }
       for (const x of r.diffs) {
-        const nb = x.got ? x.got.box : r.anchors[0].box;
+        const nb = x.got ? x.got.box : x.anchor.box;
         const f = add(p + 1, 'T', px(box), x.got ? x.got.t : '', x.f.label, '', '', px(nb));
         Object.assign(f, { segs: x.got ? charSegs(norm(x.want), x.got.t) : [['-', x.want]], same: false, pboxes: [px(box)], pnboxes: [px(nb)], ref, rec: { kind: 'field', field: x.f.label, want: x.want, got: x.got && x.got.t, key: r.key } });
         if (!x.got) f.approx = true;
       }
-      if (!r.fuzzy && !r.diffs.length) ok.push({ r, box });
+      if (!r.fuzzy && !r.diffs.length && !badElsewhere) ok.push({ r, box });
     }
     if (ok.length) {   // かぎも載る列もすべて一致した商品(まとめて1件。一覧には出さない)
       const f = add(p + 1, 'T', px(PC.union(ok.map(x => x.box).filter(Boolean))), '', '', '', '', px(PC.union(ok.flatMap(x => x.r.anchors.map(a => a.box)))));
@@ -7655,7 +7786,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     // 成果物に見当たらない商品: 表の並びで続くものは1件にまとめる
     for (let i = 0; i < gone.length;) {
-      let e = i; while (e + 1 < gone.length && res.records.indexOf(gone[e + 1].r) === res.records.indexOf(gone[e].r) + 1) e++;
+      let e = i; while (e + 1 < gone.length && res.records.findIndex(r => r.row === gone[e + 1].r.row) === res.records.findIndex(r => r.row === gone[e].r.row) + 1) e++;
       const run = gone.slice(i, e + 1), bx = run.map(x => px(x.box)).filter(Boolean);
       const f = add(p + 1, 'T', bx.length ? PC.union(bx) : [0, 0, 10, 10], '', res.key.label, '', '', null);
       Object.assign(f, { segs: [['-', run.map(x => x.r.key).join('・')]], same: false, pboxes: bx, refs: run.map(x => `${x.r.row.rn}行目`), ref: `${run[0].r.row.rn}行目`, goneN: run.length > 1 ? run.length : 0, rec: { kind: 'missing', field: res.key.label, n: run.length } });
@@ -7779,7 +7910,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   旧版の各ページが成果物のどのページ・範囲に当たるかを求め、字の並びで対応づける(同じレイアウトなら、同じ位置の同じ字で直す: posFirst)
   //   返り値: 成果物のページ → { B, st: 字ごとに 0=旧版にない・1=旧版と同じ・2=旧版の別の字から変わった, gone: 旧版から消えた字の続き, maps }
   //   step(知らせ, 進み 0〜1): ページの対応を調べる所と、旧版のページごとの比べ合わせに、見込みの時間(PC.COST)で割り振る
-  async function oldDiff(oldDoc, newDoc, NQ, step, JP) {
+  async function oldDiff(oldDoc, newDoc, NQ, step, JP, unchecked) {
     const src = { numPages: oldDoc.numPages, page: p => ({ doc: oldDoc, i: p }), label: () => null, image: async p => ({ img: await PC.renderPage(oldDoc, p, 300, false), dpi: 300 }) };
     const C = PC.COST, n = oldDoc.numPages, wp = C.pairNew * newDoc.numPages + C.pairOld * n, a = wp / (wp + C.oldCmp * n);
     const pairs = await PC.pairPages(src, newDoc, (s, f) => step('旧版との対応：' + s, a * f), '旧版'), out = new Map();
@@ -7802,7 +7933,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       let blocks = PC.collatePage(A, o.B, opt, o.used, new Set());
       // 片方にだけ文字データがある所(どちらかで文字をアウトライン化・画像化した所)は、もう片方のその辺りを OCR で読んで比べ直す
       //   旧版の字が成果物に見当たらない所 → 成果物のその辺り。成果物の字(この旧版のページの範囲)が旧版に当たらない所 → 旧版のその辺り
-      if (PC.ocrAvailable && PC.ocrAvailable() && pr.T) {
+      if (PC.ocrAugment && pr.T) {
         const toNew = missAreas(A, blocks, pr.T), hit = new Set(blocks.flatMap(b => b.ops.filter(x => x.length === 3).map(x => x[2]))), R = pr.region, inv = PC.invT(pr.T);
         //   成果物の字のうち、この旧版のページの範囲にあって旧版に当たらない字の続き(まとまりごと)
         const inR = c => { const [x, y] = PC.center(c.box); return R && x >= R[0] && x <= R[2] && y >= R[1] && y <= R[3]; }, toOld = [];
@@ -7812,6 +7943,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         flush();
         const addN = toNew.length ? await PC.ocrAugment(newDoc, pr.q, o.B, null, toNew, s => prog(`成果物 ${pr.q + 1}ページ目：${s}`)) : 0;
         const addO = toOld.length ? await PC.ocrAugment(oldDoc, p, A, null, toOld, s => prog(`旧版 ${p + 1}ページ目：${s}`)) : 0;
+        for (const x of A.ocrIssues || []) unchecked(`旧版 ${p + 1}ページ`, x.box, x.reason);
         if (addN || addO) {
           if (NQ.has(pr.q)) growUsed(NQ.get(pr.q));
           o.used = grow(snap, o.B.chars.length); o.st = grow(o.st, o.B.chars.length);
@@ -8136,7 +8268,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
       }
       for (const x of items) {
-        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outside(d.crop, x.nbox))) continue;
+        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outsideTrim(PC.trimOf(o.B), x.nbox) && PC.outsideTrim(d.crop, x.nbox))) continue;
         let d = ds.find(d => !d.crop) || ds.find(d => d.crop && PC.center(x.nbox)[0] >= d.crop[0] && PC.center(x.nbox)[0] <= d.crop[2]) || P.find(e => e.kind === 'newonly' && e.q === q);
         if (!d) {
           const img = await PC.renderPage(newDoc, q, PC.DPI, false);
@@ -9175,13 +9307,34 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   返り値: 成果物にだけある数(nw)・旧版にだけある数(old)・成果物に当たるページのない旧版のページの注釈の数(lost)、注釈を描いて表示するページ(showOld・showNew)
   const ANN = { Text: '付箋', FreeText: 'テキストボックス', Line: '線', Square: '四角', Circle: '円', Polygon: '多角形', PolyLine: '折れ線', Highlight: 'マーカー', Underline: '下線', Squiggly: '波線', StrikeOut: '取り消し線', Stamp: 'スタンプ', Caret: '挿入', Ink: '手書き', FileAttachment: '添付ファイル', Sound: '音声', Redact: '墨消し' };
   async function oldAnnots(P, OLD, newDoc, oldDoc, NQ, JP, marks) {
-    const k = PC.S, norm = s => (s || '').replace(/\s+/g, ''), r = { nw: 0, old: 0, lost: 0, showOld: new Set(), showNew: new Set() };
+    const k = PC.S, norm = s => (s || '').trim().replace(/\r\n?/g, '\n');
+    const r = { nw: 0, old: 0, lost: 0, changed: 0, showOld: new Set(), showNew: new Set() };
+    // PDF書き出しの座標の丸めを許し、200dpiの1画素未満のずれだけを同じとみなす。
+    const pt = 0.25;
+    const close = (a, b, diff) => a === b || !!a && !!b && a.length === b.length && a.every((v, i) => diff(v, b[i]));
+    const near = (a, b) => Math.abs(a - b) <= pt * k;
+    const same = (a, b) => a === b;
+    const map = (T, box) => PC.mapBox(T, box.map(v => v / k)).map(v => v * k);
+    const differences = (a, b, T, mb) => {
+      const names = [];
+      if (!close(mb, b.box, near) || !close(a.quads, b.quads, (q, r) => close(map(T, q), r, near))
+        || !close(a.paths, b.paths, (p, q) => close(p, q, (x, y) => close(PC.applyT(T, x[0] / k, x[1] / k).map(v => v * k), y, near)))) names.push('形・位置');
+      const A = a.style, B = b.style;
+      if (!close(A.color, B.color, same) || !close(A.fill, B.fill, same)) names.push('色');
+      if (A.width !== B.width && (A.width == null || B.width == null || Math.abs(A.width - B.width) > pt)
+        || A.border !== B.border || !close(A.dash, B.dash, (x, y) => Math.abs(x - y) <= pt)
+        || !close(A.endings, B.endings, same)) names.push('線');
+      // 8bitに丸めたときの差1段だけは許す。
+      if (Math.abs((A.opacity ?? 1) - (B.opacity ?? 1)) > 1 / 255) names.push('透明度');
+      if (A.rotation !== B.rotation) names.push('向き');
+      return names;
+    };
     const AO = [], AN = [];
     for (let p = 0; p < oldDoc.numPages; p++) AO.push(await PC.annotations(oldDoc, p));
     for (let q = 0; q < newDoc.numPages; q++) AN.push(await PC.annotations(newDoc, q));
     if (!AO.some(a => a.length) && !AN.some(a => a.length)) return r;
     //   旧版の注釈を、旧版のページが当たる成果物のページの、同じ注釈(写した位置にいちばん近いもの)に当てる
-    const usedN = AN.map(a => new Uint8Array(a.length)), oldOnly = [];
+    const usedN = AN.map(a => new Uint8Array(a.length)), oldOnly = [], changed = [];
     for (let p = 0; p < AO.length; p++) {
       const pr = OLD.pairs[p], T = pr && pr.q >= 0 ? pr.Tr || pr.T : null;
       for (const a of AO[p]) {
@@ -9193,7 +9346,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           const [bx, by] = PC.center(b.box), dd = Math.hypot(bx - mx, by - my);
           if (dd <= tol && dd < bd) { bd = dd; best = j; }
         });
-        if (best >= 0) usedN[pr.q][best] = 1; else oldOnly.push({ p, q: pr.q, a, mb, T });
+        if (best >= 0) {
+          usedN[pr.q][best] = 1;
+          const b = AN[pr.q][best], names = differences(a, b, T, mb);
+          if (names.length) changed.push({ p, q: pr.q, a, b, T, names });
+        } else oldOnly.push({ p, q: pr.q, a, mb, T });
       }
     }
     //   項目を付ける結果のページ(その成果物のページを表示しているページ。なければ「成果物だけ」のページを足す)
@@ -9210,7 +9367,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const fat = b => { const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = Math.max(12, b[2] - b[0]), h = Math.max(12, b[3] - b[1]); return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]; };
     const put = async (q, box, x) => {
       const pt = box.map(v => v / k), trim = PC.trimOf(JP[q].B);
-      if (trim && PC.outside(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outside(d.crop, pt))) return;
+      if (trim && PC.outsideTrim(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outsideTrim(d.crop, pt))) return;
       const d = await pageFor(q, PC.center(pt)), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
       (d.anns || (d.anns = [])).push({ ...x, nbox: fat([box[0] - o0[0] * k, box[1] - o0[1] * k, box[2] - o0[0] * k, box[3] - o0[1] * k]), o0 });
     };
@@ -9224,6 +9381,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       r.old++; r.showOld.add(x.p); r.showNew.add(x.q);
       if (marks) continue;   // 原稿があるときは、原稿の指示と同じ注釈のことがあるので、項目にせず知らせだけにする
       await put(x.q, x.mb, { cat: 'K', type: x.a.type, reply: !!x.a.irt, text: x.a.text, old: { p: x.p, box: fat(x.a.box), T: x.T } });
+    }
+    for (const x of changed) {
+      await put(x.q, x.b.box, { cat: 'W', type: x.b.type, reply: !!x.b.irt, text: x.b.text, changes: x.names, old: { p: x.p, box: fat(x.a.box), T: x.T } });
+      r.changed++; r.showOld.add(x.p); r.showNew.add(x.q);
     }
     //   注釈を描いて表示する成果物のページに当たる旧版のページも、注釈を描いて表示する(パタパタ表示で、同じ注釈がちらつかないように)
     for (const q of r.showNew) for (const m of (OLD.byQ.get(q) || { maps: [] }).maps) r.showOld.add(m.p);
@@ -9721,6 +9882,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   PC.analyze = async opts => {
     const { marks: src, newDoc } = opts, prog = opts.progress || (() => {});
     const cb = new PC.Codebook(), P = [], npages = src.numPages, warn = [];
+    const unchecked = (page, box, reason) => {
+      const where = box ? `（左上から ${box.map(v => Math.round(v * 10) / 10).join('・')}pt）` : '（ページ全体）';
+      const note = `${page}${where}は文字として確かめていません（${reason}）`;
+      if (!warn.includes(note)) warn.push(note);
+    };
     // 進み具合のバー: 段階ごとの見込みの時間(PC.COST)で割り振る(PC.progressPlan)。照合の方法(原稿・旧版・成果物だけ)で通る段階が違うので、
     //   通る段階だけを並べる。原稿のページの種類は、最初はファイルごとに1ページ目で決め、ページの対応が分かったら(対応のないページ・
     //   レイアウトの違うページ)残りを割り振り直す
@@ -9902,8 +10068,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     await mergePages(P, src, JP, newDoc, NQ, warn);
     await recordPages(P, src, JP, newDoc, NQ, warn);
     // 旧版(任意)があれば、成果物の字が旧版から変わったかを求める(原稿のない部分の変化・前回のままの見分けに使う)
-    const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP) : null;
+    const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP, unchecked) : null;
     if (OLD) await relax();
+    for (const { q, B } of JP) for (const x of B.ocrIssues || []) unchecked(`成果物 ${q + 1}ページ`, x.box, x.reason);
+    const badTrim = JP.filter(({ B }) => B.trimUnreadable).map(({ q }) => q + 1);
+    if (badTrim.length) warn.push(`成果物の${spans(badTrim)}ページ目は、PDFに指定された仕上がり枠（TrimBox）を読み取れなかったため、仕上がり線を確かめていません`);
     if (OLD) for (const d of P) if (d.kind === 'content' && OLD.byQ.has(d.q)) d.oldSt = OLD.byQ.get(d.q).st;
     leftovers(P, NQ, OLD && OLD.byQ);
     if (OLD) await oldChanges(P, OLD, newDoc);
@@ -9919,6 +10088,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const AR = OLD ? await oldAnnots(P, OLD, newDoc, opts.oldDoc, NQ, JP, npages > 0) : null;
     if (OLD) await relax();
     if (AR && AR.nw) warn.push(`成果物のPDFに、旧版にない注釈（コメント・図形などの書き込み）が ${AR.nw}件あります（一覧の「指示・書き込みの確認」の中）。校正の赤字なら、このPDFを「原稿」の欄に入れて、直した成果物と比べると、指示どおりに直っているかを確かめられます`);
+    if (AR && AR.changed) warn.push(`旧版から形・色などが変わった注釈が${AR.changed}件あります（一覧の「指示・書き込みの確認」の中）`);
     if (AR && AR.old) warn.push(npages ? `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（原稿の欄の指示と同じものなら問題ありません。別のものなら、旧版を原稿の欄にも入れて確かめてください）`
       : `旧版のPDFにあった注釈（コメント・図形などの書き込み）${AR.old}件が、成果物にはありません（一覧の「指示・書き込みの確認」の中）。旧版に書き込んだ赤字の指示なら、旧版を「原稿」の欄に入れると、指示どおりに直っているかを確かめられます`);
     if (AR && AR.lost) warn.push(`旧版の注釈 ${AR.lost}件は、そのページが成果物のどのページに当たるか分からないため、比べていません`);
@@ -9963,7 +10133,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (const x of JF) {
       const trim = PC.trimOf(JP[x.q].B);
       const cropped = P.find(d => d.q === x.q && fullTrimCrop(d, trim));
-      if (cropped && trim && PC.outside(trim, x.box) && PC.outside(cropped.crop, x.box)) continue;
+      if (cropped && trim && PC.outsideTrim(trim, x.box) && PC.outsideTrim(cropped.crop, x.box)) continue;
       const d = await findingPage(x.q, x.box);
       const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
       (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
@@ -10161,7 +10331,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (x.replaced) Object.assign(f, { replaced: true, moreNboxes: x.more || [] });
       }
       for (const x of d.anns || []) {   // 旧版と成果物の注釈の違い(成果物にだけある注釈 → W、旧版にだけある注釈 → K)。how に注釈の種類、show にコメントの文字
-        const f = add(p + 1, x.cat, x.nbox, x.text || '', `注釈（${ANN[x.type] || x.type}${x.reply ? '・返信' : ''}）`, '', '', x.nbox);
+        const f = add(p + 1, x.cat, x.nbox, x.text || '', `注釈（${ANN[x.type] || x.type}${x.reply ? '・返信' : ''}）${x.changes ? 'の変更（' + x.changes.join('・') + '）' : ''}`, '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'annot', pnboxes: [x.nbox] });
         if (x.old) f.old = { p: x.old.p, box: x.old.box, M: pxM(x.old.T, x.o0) };
       }
@@ -10326,7 +10496,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const pages = P.map(d => ({ ...d.thumbs, kind: d.kind, q: d.q, src: d.src, label: d.label, crop: d.crop || null, region: d.kind === 'content' ? d.pr.region.map(v => v * PC.S) : null, flip: flipOf(d) }));
     mergeSame(F, pages);
     // 仕上がり(トンボ)の外にある項目に印を付ける(詳細設定で、ページ情報などを結果から外せるように)
-    //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での位置の中心で見る
+    //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での枠が完全に外かを見る
     //   違う字の枠(pnboxes)があれば、そのすべてが外のものだけ(内側の字を含む項目は、外の項目として隠さない)
     const trims = new Map();
     for (const f of F) {
@@ -10336,7 +10506,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const t = trims.get(pg.q), o0 = pg.crop ? [pg.crop[0], pg.crop[1]] : [0, 0];
       if (!t) continue;
       const bs = [...(f.pnboxes && f.pnboxes.length ? f.pnboxes : [f.nbox]), ...(f.moreNboxes || [])];
-      if (bs.every(b => b && PC.outside(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
+      if (bs.every(b => b && PC.outsideTrim(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
     }
     // 旧版のページの表示用の画像(旧版から変わった所の項目と、パタパタ表示で使うものだけ)
     const oldPages = [];
@@ -10492,7 +10662,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     { key: 'OK', label: '自動で確認済み（指示どおり）', test: f => f.auto === 'ok', minor: true, auto: true },
     { key: 'OLD', label: '前回のまま（原稿のない部分）', test: f => f.oldSame, minor: true },
     //   仕上がり(トンボ)の外だけの変化: 印刷されない所なので数えない(一覧から外して「参考」へ。件数は結果の概要に添える)
-    { key: 'OUT', label: '仕上がりの外（印刷されない所）の変化（数えていない）', test: f => f.outTrim && (f.fromOld || f.cat === 'C2' || f.cat === 'C3'), minor: true },
+    { key: 'OUT', label: '仕上がりの外（印刷されない所）の変化（数えていない）', test: f => f.outTrim && (f.fromOld || ['C2', 'C3', 'T', 'N', 'E', 'V'].includes(f.cat)), minor: true },
     // 原稿がなく旧版と比べたとき: 前回の成果物から変わった所(指示がないので、意図した変更かを確かめるもの)
     //   旧版から動かした範囲(1か所1件。中身が同じかを添える): 動かしただけで違いの項目が何十件にもならないように、ほかの変化と分けて示す
     //   同じ所をまとめた項目で、中に「直す必要がありそう」な成果物だけのチェックがあるもの(まとめても、重さは軽くしない)

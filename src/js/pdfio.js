@@ -31,28 +31,38 @@
     }
     return -1;
   }
-  function readBoxes(t, num, out) {
-    for (const m of t.matchAll(/\/(TrimBox|BleedBox)\s*\[\s*([-+\d.\s]+)\]/g)) {
-      const v = m[2].trim().split(/\s+/).map(Number);
-      if (v.length === 4 && v.every(Number.isFinite)) { const o = out.get(num) || {}; o[m[1]] = v; out.set(num, o); }
+  const BOX_VALUE = /^(?:\[\s*([-+\d.\s]+)\]|(\d+)\s+(\d+)\s+R\b)/;
+  function boxValue(t) {
+    const m = BOX_VALUE.exec(t.trim());
+    if (!m) return null;
+    if (m[2]) return m[2] + ' ' + m[3];
+    const v = m[1].trim().split(/\s+/).map(Number);
+    return v.length === 4 && v.every(Number.isFinite) && v[0] !== v[2] && v[1] !== v[3] ? v : null;
+  }
+  function readBoxes(t, key, out) {
+    for (const m of t.matchAll(/\/(TrimBox|BleedBox)(?=[\s\[/<(]|$)\s*/g)) {
+      const v = boxValue(t.slice(m.index + m[0].length));
+      const o = out.get(key) || {};
+      o[m[1]] = v;   // undefined はキーなし、null は指定があるが読めない
+      out.set(key, o);
     }
   }
   async function pageBoxes(u) {
-    const out = new Map(), heads = new Map();
+    const out = new Map(), heads = new Map(), values = new Map();
     // 1) 圧縮していないオブジェクト: 「/TrimBox」「/BleedBox」を含むオブジェクトの番号(直前の「N 0 obj」)
     for (const name of ['/TrimBox', '/BleedBox']) {
       const pat = bytesOf(name);
       for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
         const w0 = Math.max(0, i - 4096), w = latin1(u.subarray(w0, i)); let h = null;
-        for (const x of w.matchAll(/(\d+)\s+\d+\s+obj\b/g)) h = x;
-        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, +h[1]);
+        for (const x of w.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)) h = x;
+        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, h[1] + ' ' + h[2]);
       }
     }
     for (const [p, num] of heads) { const e = findBytes(u, bytesOf('endobj'), p); readBoxes(latin1(u.subarray(p, e < 0 ? Math.min(u.length, p + 4096) : e)), num, out); }
-    if (out.size || typeof DecompressionStream === 'undefined') return out;
+
     // 2) 圧縮したオブジェクト(ObjStm、FlateDecodeのもの)
     const pat = bytesOf('/ObjStm');
-    for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
+    for (let i = typeof DecompressionStream === 'undefined' ? -1 : findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
       const w0 = Math.max(0, i - 2048), w = latin1(u.subarray(w0, Math.min(u.length, i + 2048)));
       const d0 = w.lastIndexOf('obj', i - w0), s0 = w.indexOf('stream', i - w0);
       if (d0 < 0 || s0 < 0) continue;
@@ -66,9 +76,27 @@
       let t;
       try { t = latin1(new Uint8Array(await new Response(new Blob([u.subarray(a, e)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer())); }
       catch (err) { continue; }   // ほどけないものは飛ばす(ページの外枠だけで見る)
-      if (!/TrimBox|BleedBox/.test(t)) continue;
       const hd = t.slice(0, F).trim().split(/\s+/).map(Number);
-      for (let k = 0; k + 1 < hd.length; k += 2) readBoxes(t.slice(F + hd[k + 1], k + 3 < hd.length ? F + hd[k + 3] : t.length), hd[k], out);
+      for (let k = 0; k + 1 < hd.length; k += 2) {
+        const body = t.slice(F + hd[k + 1], k + 3 < hd.length ? F + hd[k + 3] : t.length);
+        const key = hd[k] + ' 0', value = boxValue(body);
+        if (value) values.set(key, value);
+        if (!out.has(key)) readBoxes(body, key, out);
+      }
+    }
+    // 参照先が圧縮されていなければ、配列または参照だけを持つオブジェクトを探す。
+    if ([...out.values()].some(o => Object.values(o).some(v => typeof v === 'string'))) {
+      const t = latin1(u);
+      for (const m of t.matchAll(/\b(\d+)\s+(\d+)\s+obj\s*(\[[^\]]*\]|\d+\s+\d+\s+R)\s*endobj\b/g)) {
+        const value = boxValue(m[3]);
+        if (value) values.set(m[1] + ' ' + m[2], value);
+      }
+      for (const o of out.values()) for (const name of Object.keys(o)) {
+        const seen = new Set();
+        let v = o[name];
+        while (typeof v === 'string' && !seen.has(v)) { seen.add(v); v = values.get(v); }
+        o[name] = Array.isArray(v) ? v : null;
+      }
     }
     return out;
   }
@@ -82,7 +110,7 @@
     }).promise;
     // ページに、そのページの仕上がりの範囲などを添える(page.pcBoxes。PDFの座標)
     const get = doc.getPage.bind(doc);
-    doc.getPage = async k => { const p = await get(k); if (p.pcBoxes === undefined) p.pcBoxes = (boxes && p.ref && boxes.get(p.ref.num)) || null; return p; };
+    doc.getPage = async k => { const p = await get(k); if (p.pcBoxes === undefined) p.pcBoxes = (boxes && p.ref && boxes.get(p.ref.num + ' ' + p.ref.gen)) || null; return p; };
     return doc;
   };
 
@@ -180,8 +208,14 @@
         for (let j = 0; j + 1 < points.length; j += 2) path.push(vp.convertToViewportPoint(points[j], points[j + 1]));
         return path;
       });
+      const array = v => v ? Array.from(v) : null, border = a.borderStyle;
+      const style = {
+        color: array(a.color), fill: array(a.interiorColor || a.backgroundColor), opacity: a.opacity ?? null,
+        rotation: a.rotation ?? null, endings: array(a.lineEndings), width: border?.width ?? null,
+        border: border?.style ?? null, dash: array(border?.dashArray),
+      };
       //   id・irt: 返信(In Reply To)のつながり。返信は、返信先のコメントにつなげて読む
-      return { type: a.subtype, box: px(a.rect), quads, paths, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
+      return { type: a.subtype, box: px(a.rect), quads, paths, style, text: (a.contentsObj && a.contentsObj.str) || a.contents || '', id: a.id || null, irt: a.inReplyTo || null };
     });
   };
 
