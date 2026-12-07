@@ -18,8 +18,10 @@
   PC.center = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
   PC.gap = (a, b) => Math.hypot(Math.max(0, a[0] - b[2], b[0] - a[2]), Math.max(0, a[1] - b[3], b[1] - a[3]));   // 枠どうしのすき間
   // 仕上がりの範囲(TrimBox。ページの外枠と同じなら外はないので null)と、枠の中心が仕上がりの外か
-  PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 1 || t[1] > 1 || t[2] < B.w - 1 || t[3] < B.h - 1) ? t : null; };
+  PC.trimOf = B => { const t = B && B.trim; return t && (t[0] > 0 || t[1] > 0 || t[2] < B.w || t[3] < B.h) ? t : null; };
   PC.outside = (t, b) => { const [x, y] = PC.center(b); return x < t[0] || x > t[2] || y < t[1] || y > t[3]; };
+  // 断裁線に触れるだけの枠は外側。字や図の一部でも印刷面に入る枠は残す。
+  PC.outsideTrim = (t, b) => b[2] <= t[0] || b[0] >= t[2] || b[3] <= t[1] || b[1] >= t[3];
 
   // ---- 字の書かれた位置: 描画の命令(文字を書く命令と、書く位置・書体・字の大きさ・字間・語間・長体・ベースラインの上下)から、字ごとの左右の位置を求める ----
   //   ページの文字データ(pdf.js の getTextContent)には文字列ごとの位置と幅しかなく、字の位置をその幅から割り振ると、欧文の字ごとの幅の違い・

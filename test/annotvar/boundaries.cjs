@@ -1,0 +1,54 @@
+// 作った架空PDFを実際の照合に通す。Chrome は使わない。
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
+
+const repo = path.resolve(__dirname, '../..');
+const root = process.env.SOURCE_ROOT || repo;
+const nm = process.env.NODE_MODULES || path.join(repo, 'node_modules');
+const { createCanvas, DOMMatrix, ImageData, Path2D } = require(path.join(nm, '@napi-rs/canvas'));
+Object.assign(global, { DOMMatrix, ImageData, Path2D, window: global, document: { createElement: () => createCanvas(1, 1), getElementById: () => null }, requestAnimationFrame: setImmediate });
+global.createImageBitmap = async (src, opts = {}) => {
+  const original = createCanvas(src.width, src.height);
+  original.getContext('2d').putImageData(src, 0, 0);
+  const resized = createCanvas(opts.resizeWidth || src.width, opts.resizeHeight || src.height);
+  resized.getContext('2d').drawImage(original, 0, 0, resized.width, resized.height);
+  resized.close = () => {};
+  return resized;
+};
+createCanvas(1, 1).constructor.prototype.toBlob = function (cb) { cb(new Blob([this.toBuffer('image/jpeg')])); };
+global.PC = { ASSETS: {} };
+for (const [k, dir] of [['cmaps', 'cmaps'], ['fonts', 'standard_fonts']]) {
+  const d = path.join(nm, 'pdfjs-dist', dir);
+  PC.ASSETS[k] = Object.fromEntries(fs.readdirSync(d).filter(n => !n.startsWith('LICENSE')).map(n => [n, fs.readFileSync(path.join(d, n)).toString('base64')]));
+}
+
+async function main(dir) {
+  const cvModule = require(path.join(nm, '@techstark/opencv-js'));
+  await new Promise(resolve => cvModule.then(m => { global.cv = m; resolve(); }));
+  global.pdfjsLib = await import(pathToFileURL(path.join(nm, 'pdfjs-dist/legacy/build/pdf.mjs')));
+  for (const n of 'util myers docsrc pdfio vision marks scan content layout ocr jcheck jgram echeck records merge pairing analyze'.split(' ')) {
+    const f = path.join(root, 'src/js', n + '.js');
+    vm.runInThisContext(fs.readFileSync(f, 'utf8'), { filename: f });
+  }
+  const files = name => name ? [{ name: name + '.pdf', buf: Uint8Array.from(fs.readFileSync(path.join(dir, name + '.pdf'))).buffer }] : [];
+  const run = async (src, nw, old) => {
+    const marks = await PC.markSource(files(src)), newDoc = await PC.openPdfs(files(nw)), oldDoc = old && await PC.openPdfs(files(old));
+    try { return (await PC.analyze({ marks, newDoc, oldDoc })).findings; }
+    finally { await newDoc.destroy(); if (oldDoc) await oldDoc.destroy(); }
+  };
+  const trim = (await run(null, 'trim-new', 'trim-old')).filter(x => x.cat === 'C2' && x.nbox);
+  const outside = (await run(null, 'outside-new', 'outside-old')).filter(x => x.cat === 'C2' && x.nbox);
+  const overlapping = await run('sticky-overlap', 'sticky-plain');
+  const separate = await run('sticky-apart', 'sticky-plain');
+  const sticky = f => f.note?.includes('Independent instruction');
+  console.log({ trim: trim.map(x => !!x.outTrim), outside: outside.map(x => !!x.outTrim), overlapping: overlapping.filter(sticky).length, apart: separate.filter(sticky).length });
+  assert.deepEqual(trim.map(x => !!x.outTrim), [false]);
+  assert.deepEqual(outside.map(x => !!x.outTrim), [true]);
+  assert.equal(overlapping.filter(sticky).length, 1);
+  assert.equal(separate.filter(sticky).length, 1);
+}
+
+main(process.argv[2]).catch(e => { console.error(e); process.exitCode = 1; });

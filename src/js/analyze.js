@@ -454,9 +454,9 @@
       if (near) near.note = n.text;
       else an.push({ kind: 'area', how: 'テキスト(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text });
     }
-    //   付箋(テキストの注釈)のコメントも指示として読む(返信はつなげてある)。同じ所にほかの指示があれば、そちらに任せる
+    //   付箋も指示として読む。返信は上でつないであり、重なる別の付箋は独立した指示として残す。
     for (const n of notes) {
-      if (n.type !== 'Text' || !String(n.text || '').trim() || an.some(a => ov(a.box, n.box, 4))) continue;
+      if (n.type !== 'Text' || !String(n.text || '').trim()) continue;
       an.push({ kind: 'area', how: '付箋(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text, thread: !!n.thread });
     }
     for (const a of an) if (a.note === undefined) a.note = (notes.find(n => n.type !== 'Caret' && n.type !== 'Text' && !PC.ANN_SHAPE.has(n.type) && ov(n.box, a.box, 8)) || {}).text || (notes.find(n => n.type === 'Caret' && ov(n.box, a.box, 2)) || {}).text || '';
@@ -1167,7 +1167,7 @@
       };
       // 字のまとまり(item)ごとに、使われなかった字をまとめる。近いまとまりどうしはつなげる
       //   仕上がり(トンボ)の外の字と内側の字は、別の件にする(ページ情報などを、外の項目として隠せるように)
-      const tr = PC.trimOf(B), side = b => !!tr && PC.outside(tr, b);
+      const tr = PC.trimOf(B), side = b => !!tr && PC.outsideTrim(tr, b);
       const groups = [];
       B.items.forEach((it, idx) => {
         const js = []; B.chars.forEach((c, j) => { if (c.it === idx && !used[j] && !usedFree[j] && !c.ocr) js.push(j); });   // OCR の字は、原稿に当たらなければ出さない(図や飾りの読み違いのことがある)
@@ -1900,7 +1900,7 @@
         }
       }
       for (const x of items) {
-        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outside(d.crop, x.nbox))) continue;
+        if (ds.some(d => fullTrimCrop(d, PC.trimOf(o.B)) && PC.outsideTrim(PC.trimOf(o.B), x.nbox) && PC.outsideTrim(d.crop, x.nbox))) continue;
         let d = ds.find(d => !d.crop) || ds.find(d => d.crop && PC.center(x.nbox)[0] >= d.crop[0] && PC.center(x.nbox)[0] <= d.crop[2]) || P.find(e => e.kind === 'newonly' && e.q === q);
         if (!d) {
           const img = await PC.renderPage(newDoc, q, PC.DPI, false);
@@ -2974,7 +2974,7 @@
     const fat = b => { const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = Math.max(12, b[2] - b[0]), h = Math.max(12, b[3] - b[1]); return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]; };
     const put = async (q, box, x) => {
       const pt = box.map(v => v / k), trim = PC.trimOf(JP[q].B);
-      if (trim && PC.outside(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outside(d.crop, pt))) return;
+      if (trim && PC.outsideTrim(trim, pt) && P.some(d => d.q === q && fullTrimCrop(d, trim) && PC.outsideTrim(d.crop, pt))) return;
       const d = await pageFor(q, PC.center(pt)), o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
       (d.anns || (d.anns = [])).push({ ...x, nbox: fat([box[0] - o0[0] * k, box[1] - o0[1] * k, box[2] - o0[0] * k, box[3] - o0[1] * k]), o0 });
     };
@@ -3736,7 +3736,7 @@
     for (const x of JF) {
       const trim = PC.trimOf(JP[x.q].B);
       const cropped = P.find(d => d.q === x.q && fullTrimCrop(d, trim));
-      if (cropped && trim && PC.outside(trim, x.box) && PC.outside(cropped.crop, x.box)) continue;
+      if (cropped && trim && PC.outsideTrim(trim, x.box) && PC.outsideTrim(cropped.crop, x.box)) continue;
       const d = await findingPage(x.q, x.box);
       const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
       (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
@@ -4099,7 +4099,7 @@
     const pages = P.map(d => ({ ...d.thumbs, kind: d.kind, q: d.q, src: d.src, label: d.label, crop: d.crop || null, region: d.kind === 'content' ? d.pr.region.map(v => v * PC.S) : null, flip: flipOf(d) }));
     mergeSame(F, pages);
     // 仕上がり(トンボ)の外にある項目に印を付ける(詳細設定で、ページ情報などを結果から外せるように)
-    //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での位置の中心で見る
+    //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での枠が完全に外かを見る
     //   違う字の枠(pnboxes)があれば、そのすべてが外のものだけ(内側の字を含む項目は、外の項目として隠さない)
     const trims = new Map();
     for (const f of F) {
@@ -4109,7 +4109,7 @@
       const t = trims.get(pg.q), o0 = pg.crop ? [pg.crop[0], pg.crop[1]] : [0, 0];
       if (!t) continue;
       const bs = [...(f.pnboxes && f.pnboxes.length ? f.pnboxes : [f.nbox]), ...(f.moreNboxes || [])];
-      if (bs.every(b => b && PC.outside(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
+      if (bs.every(b => b && PC.outsideTrim(t, [b[0] / PC.S + o0[0], b[1] / PC.S + o0[1], b[2] / PC.S + o0[0], b[3] / PC.S + o0[1]]))) f.outTrim = true;
     }
     // 旧版のページの表示用の画像(旧版から変わった所の項目と、パタパタ表示で使うものだけ)
     const oldPages = [];

@@ -64,7 +64,7 @@
     const tr = PC.trimOf(B), s = [], at = [], bnd = [], soft = [];
     let prev = null, gap = false, ns = null;
     B.chars.forEach((c, j) => {
-      if (c.ocr || (tr && PC.outside(tr, c.box))) return;
+      if (c.ocr || (tr && PC.outsideTrim(tr, c.box))) return;
       if (!c.c.trim()) { gap = true; prev = c; return; }   // 空白の字(全角の空白など)のあとは語の切れ目
       const b = c.box, h = Math.max(1, b[3] - b[1]);
       const cut = !prev || gap || c.sp || c.brk || Math.abs((b[1] + b[3]) - (prev.box[1] + prev.box[3])) / 2 > 0.5 * h || b[0] - prev.box[2] > 0.3 * h || prev.box[0] - b[2] > 0.3 * h;
@@ -148,7 +148,7 @@
     const steps = cs.slice(1).map((b, k) => cy(b) - cy(cs[k]));
     if (steps.some(d => d < 0.6 * W || d > 2.5 * W)) return null;   // 1字ずつ上から下へ並ぶ
     const step = steps.slice().sort((a, b) => a - b)[steps.length >> 1];
-    const free = []; B.chars.forEach((c, j) => { const b = c.box; if (!P.mark[j] && !c.ocr && c.c.trim() && !(P.tr && PC.outside(P.tr, b)) && Math.abs(cx(b) - x0) <= 0.3 * W && sz(b) >= 0.25 * W && sz(b) <= 1.5 * W) free.push(j); });
+    const free = []; B.chars.forEach((c, j) => { const b = c.box; if (!P.mark[j] && !c.ocr && c.c.trim() && !(P.tr && PC.outsideTrim(P.tr, b)) && Math.abs(cx(b) - x0) <= 0.3 * W && sz(b) >= 0.25 * W && sz(b) <= 1.5 * W) free.push(j); });
     const walk = (y, dir) => { const out = []; for (let k = 0; k < 8; k++) { const t = y + dir * step, j = free.find(j => !out.includes(j) && Math.abs(cy(B.chars[j].box) - t) <= 0.35 * step); if (j == null) break; out.push(j); y = cy(B.chars[j].box); } return out; };
     return { up: walk(cy(cs[0]), -1).reverse(), down: walk(cy(cs[cs.length - 1]), 1) };
   }
