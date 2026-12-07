@@ -311,26 +311,15 @@
   //   同じ行でも全角の空白や1字分以上のすき間がある所(「締切日　2027年…」のような見出しと中身)は切る(デザインで別々に配置されることが多いため)
   //   返り値: [[開始, 終了), ...]。大きすぎるまとまりは maxLen 字ごとに切る
   PC.blocksOf = (cs, items, maxLen = 400) => {
-    //   (字の並びは、layout.js の PC.readingOrder で読む順にしてある(書いた順がばらばらのページだけ並べ直す)。その段落(rpara)では切らない: PC.readingOrder の行のかけらは、
-    //   表の1行を書いた順に続けて書いたものを1つにする(行の中の読む順を保つため)ので、表の行どうしが「次の行」で1つの段落になる。それで切ると、
-    //   行の終わりの欄と次の行の始めの欄が1つのまとまりになり、欄を単位に探すチェック(品番と価格の組など)が崩れる(価格・計算のチェックの試験で
-    //   見逃し1件)。ここでは、同じ行の空きで欄に切り、次の行へは、まとまりの左右の範囲に重なるときだけ続ける(次の行の下がる量・間・左右の余裕は
-    //   段落と同じ数。字の大きさの比と、互いにいちばん近いことは見ない))
+    // 読む順と行・欄の境界は layout.js が決める。まとまりは同じ欄か、左右が重なる次の行へつなぐ。
     const out = []; let s = 0, bx = null;
     for (let k = 0; k < cs.length; k++) {
       if (k > s) {
-        const p = items[cs[k - 1].it], q = items[cs[k].it], size = Math.min(p.size, q.size), a = cs[k - 1].box, b = cs[k].box;
-        const spaced = cs[k].brk || (!p.vert && !q.vert && Math.abs((a[1] + a[3]) - (b[1] + b[3])) / 2 < 0.5 * size && b[0] - a[2] >= 0.9 * size);
-        let cont = cs[k - 1].it === cs[k].it && !spaced;
-        if (!cont && !p.vert && !q.vert) {
-          const sameLine = !spaced && Math.abs((p.box[1] + p.box[3]) - (q.box[1] + q.box[3])) / 2 < 0.6 * size && q.box[0] > p.box[0] - size && q.box[0] - p.box[2] < 3 * size;
-          const nextLine = q.box[1] >= p.box[1] + 0.3 * size && q.box[1] - p.box[3] < 1.5 * size && q.box[0] < bx[2] + size && q.box[2] > bx[0] - size;
-          cont = sameLine || nextLine;
-        } else if (!cont && p.vert && q.vert) {
-          const sameCol = Math.abs((p.box[0] + p.box[2]) - (q.box[0] + q.box[2])) / 2 < 0.6 * size && q.box[1] > p.box[1] - size && q.box[1] - p.box[3] < 3 * size;
-          const nextCol = q.box[2] <= p.box[2] - 0.3 * size && p.box[0] - q.box[2] < 1.5 * size && q.box[1] < bx[3] + size && q.box[3] > bx[1] - size;
-          cont = sameCol || nextCol;
-        }
+        const prev = cs[k - 1], curr = cs[k], p = items[prev.it], q = items[curr.it];
+        const flow = PC.textFlow(p, q, prev, curr);
+        const overlap = q.vert ? q.box[1] > p.box[1] - flow.size : q.box[0] > p.box[0] - flow.size;
+        const cont = flow.same ? !flow.field && (p === q || overlap)
+          : !curr.brk && !!p.vert === !!q.vert && PC.nextTextLine(p.box, q.box, bx, flow.size, q.vert);
         if (!cont || k - s >= maxLen) { out.push([s, k]); s = k; bx = null; }
       }
       bx = bx ? union([bx, cs[k].box]) : cs[k].box.slice();

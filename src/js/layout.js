@@ -11,6 +11,23 @@
 'use strict';
 (function () {
   const JOIN = 0.1, SAME = 0.2, FIELD = 1.0;
+  const sameBaseline = (x, y, a, b) => Math.abs(x - y) <= SAME * Math.min(a, b);
+  // PDFの基準線を先に使う。座標がない入力は、文字列の枠が行高の半分より近いかを見る。
+  PC.sameTextLine = (a, b) => {
+    if (a === b) return true;
+    if (!!a.vert !== !!b.vert) return false;
+    if (a.bl != null && b.bl != null) return sameBaseline(a.bl, b.bl, a.size, b.size);
+    const i = a.vert ? 0 : 1;
+    return Math.abs(a.box[i] + a.box[i + 2] - b.box[i] - b.box[i + 2]) / 2 < 0.5 * Math.min(a.size, b.size);
+  };
+  // 字の枠はインクに合わせて縮めることがある。別の文字列の間ではPDFの送り幅を使い、細い字を空白と取り違えない。
+  PC.textFlow = (a, b, p, c) => {
+    const same = PC.sameTextLine(a, b), i = b.vert ? 1 : 0, z = Math.min(a.size, b.size);
+    const gap = a === b ? c.box[i] - p.box[i + 2] : b.box[i] - a.box[i + 2];
+    const split = a !== b && (!same || gap > JOIN * z || gap < -0.5 * z);
+    return { same, word: c.sp || c.brk || split, field: c.brk || same && gap >= FIELD * Math.max(a.size, b.size),
+      gap, size: z };
+  };
   PC.textLayout = B => {
     const toks = [], C = B.chars, I = B.items;
     let cur = null;
@@ -21,15 +38,7 @@
     };
     C.forEach((c, j) => {
       const it = I[c.it] || {}, p = j ? C[j - 1] : null;
-      let brk = !cur;
-      if (!brk && p.it === c.it) brk = c.sp || c.brk;   // 文字列の中の空白の字
-      else if (!brk) {
-        //   文字列どうしの間: 目に見える空き(送り幅の終わりと次の始まりの間)があるかだけで決める。間に置かれた空白だけの文字列は、
-        //   幅がなければ切れ目にしない(実データで、品番の頭「AAA-」と数字の文字列の間に、幅のない空白が入っていた)
-        const ip = I[p.it] || {}, z = Math.max(1, Math.min(it.size || 1, ip.size || 1));
-        const same = it.bl != null && ip.bl != null && Math.abs(it.bl - ip.bl) <= SAME * z, gap = it.box && ip.box ? it.box[0] - ip.box[2] : Infinity;
-        brk = !(same && gap <= JOIN * z && gap >= -0.5 * z);
-      }
+      const brk = !cur || PC.textFlow(I[p.it] || p, it, p, c).word;
       if (brk) { flush(); cur = { cs: [], bl: it.bl, size: it.size || 1, vert: !!it.vert }; }
       cur.cs.push(j);
     });
@@ -39,7 +48,7 @@
     let ln = null;
     for (const k of hz) {
       const t = toks[k];
-      if (ln && Math.abs(t.bl - ln.bl) <= SAME * Math.min(t.size, ln.size)) ln.ks.push(k);
+      if (ln && sameBaseline(t.bl, ln.bl, t.size, ln.size)) ln.ks.push(k);
       else { ln = { bl: t.bl, size: t.size, ks: [k] }; lines.push(ln); }
     }
     toks.forEach((t, k) => { if (t.bl == null) lines.push({ bl: null, size: t.size, ks: [k] }); });
@@ -87,6 +96,9 @@
   //   (字の大きさの JOIN を超えれば sp、FIELD 以上なら brk)、かけらの頭では、前と別の段落なら brk
   //   返り値: T(chars を並べ直したもの。並べ直す必要がなければそのまま)。chars に rline(行のかけらの番号)・rpara(段落の番号)を付ける
   const NEXT = 1.5, STEP = 0.3, SUP = 0.8, LAYER = 0.8;
+  PC.nextTextLine = (a, b, bounds, z, vert) => vert
+    ? b[2] <= a[2] - STEP * z && a[0] - b[2] < NEXT * z && b[1] < bounds[3] + z && b[3] > bounds[1] - z
+    : b[1] >= a[1] + STEP * z && b[1] - a[3] < NEXT * z && b[0] < bounds[2] + z && b[2] > bounds[0] - z;
   //   2つの字の集まりの、字の並ぶ向きの重なりの長さの合計(a0・a1: 字の並ぶ向きの始まり・終わり)
   const overlap = (A, B, a0, a1) => { let s = 0; for (const j of A) for (const i of B) { const o = Math.min(a1(j), a1(i)) - Math.max(a0(j), a0(i)); if (o > 0) s += o; } return s; };
   PC.readingOrder = T => {
@@ -115,7 +127,7 @@
       const ord = idx.slice().sort((p, q) => key(p) - key(q));
       const groups = []; let g = null;
       for (const j of ord) {
-        if (g && Math.abs(key(j) - g.k) <= SAME * Math.min(sz(j), g.z)) { g.js.push(j); continue; }
+        if (g && sameBaseline(key(j), g.k, sz(j), g.z)) { g.js.push(j); continue; }
         g = { k: key(j), z: sz(j), js: [j] }; groups.push(g);
       }
       for (const G of groups) {
@@ -153,8 +165,7 @@
     const nextOf = (a, c) => {
       if (a.o !== c.o || a.o === 'r' || c.z < SUP * a.z || c.z > a.z / SUP) return false;
       const z = Math.max(a.z, c.z);
-      if (a.o === 'h') return c.b[1] >= a.b[1] + STEP * z && c.b[1] - a.b[3] < NEXT * z && c.b[0] < a.b[2] + z && c.b[2] > a.b[0] - z;
-      return c.b[2] <= a.b[2] - STEP * z && a.b[0] - c.b[2] < NEXT * z && c.b[1] < a.b[3] + z && c.b[3] > a.b[1] - z;
+      return PC.nextTextLine(a.b, c.b, a.b, z, a.o === 'v');
     };
     //   段落の「次の行」の組(互いにいちばん近いものだけ)。xs: 使うかけら
     //   候補は、上下(縦組みは左右)の位置で並べた中の、次の行になりうる範囲だけを見る(次の行は字の大きさが SUP 倍から 1/SUP 倍なので、
@@ -196,7 +207,30 @@
     const ordered = (L0.length < 5 || follow >= (expect + L0.length) / 2) && (cp < 20 || adj >= 0.5 * cp);
     const ro = { follow, pairs: L0.length, adj, charPairs: cp, ordered };   // 書いた順が使えるかの数(調べるとき・知らせに使う)
     //   書いた順が使えるページは、書いた順のまま読む(並べ直さない。行・段落も組み立てない)
-    if (ordered) return { ...T, ro };
+    if (ordered) {
+      const rows = new Map(), count = new Map();
+      for (const c of C) count.set(c.it, (count.get(c.it) || 0) + 1);
+      for (const x of S) if (x.o === 'h') {
+        if (!rows.has(x.row)) rows.set(x.row, []);
+        rows.get(x.row).push(...x.js);
+      }
+      let out = null;
+      for (const row of rows.values()) {
+        // 字を1字ずつ置いた行だけ位置を優先する。文字列単位で書かれた行は、元の順を保つ。
+        if (!row.every(j => count.get(C[j].it) === 1 && near(sz(row[0]), sz(j)))) continue;
+        const js = row.slice().sort((a, b) => C[a].box[0] - C[b].box[0]);
+        const at = row.slice().sort((a, b) => a - b);
+        if (js.every((j, i) => j === at[i])) continue;
+        // 文字が重なる段や、字幅に比べて広い空きのある欄は、局所的に並べ替えられる単一行とみなさない。
+        if (js.some((j, i) => { if (!i) return false; const p = js[i - 1], gap = C[j].box[0] - C[p].box[2]; return gap < -JOIN * sz(j) || gap > NEXT * sz(j); })) continue;
+        if (!out) out = C.slice();
+        js.forEach((j, i) => {
+          const p = i ? js[i - 1] : -1, c = C[j], flow = p < 0 ? null : PC.textFlow(itm(p), itm(j), C[p], c);
+          out[at[i]] = { ...c, sp: !!flow && flow.gap > JOIN * flow.size, brk: !!flow && flow.field };
+        });
+      }
+      return { ...T, chars: out || C, ro };
+    }
     //   書いた順がばらばらのページ: 同じ基準線の上で、字の並ぶ向きにとなり合うかけらをつなぐ(かけらは基準線の組ごとに、並ぶ向きの順に作ってある)
     const live = S.map(() => true);
     for (let t = 1; t < S.length; t++) {

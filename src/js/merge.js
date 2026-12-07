@@ -66,12 +66,10 @@
     B.chars.forEach((c, j) => {
       if (c.ocr || (tr && PC.outsideTrim(tr, c.box))) return;
       if (!c.c.trim()) { gap = true; prev = c; return; }   // 空白の字(全角の空白など)のあとは語の切れ目
-      const b = c.box, h = Math.max(1, b[3] - b[1]);
-      const cut = !prev || gap || c.sp || c.brk || Math.abs((b[1] + b[3]) - (prev.box[1] + prev.box[3])) / 2 > 0.5 * h || b[0] - prev.box[2] > 0.3 * h || prev.box[0] - b[2] > 0.3 * h;
-      //   (字の枠は描いた字の形に合わせてあり、字によっては小さくつぶれるため、同じ行かどうかと語の間の幅は、文字列(item)の枠で見る)
-      const ib = B.items[c.it] && B.items[c.it].box, nb = ns && B.items[ns.it] && B.items[ns.it].box, ih = ib ? Math.max(1, ib[3] - ib[1]) : h;
-      const same = !!ns && (c.it === ns.it || (!!ib && !!nb && Math.abs((ib[1] + ib[3]) - (nb[1] + nb[3])) / 2 <= 0.3 * ih));
-      const sft = cut && same && !c.brk && b[0] - ns.box[2] >= -0.1 * ih && b[0] - ns.box[2] <= 0.8 * ih;
+      const flow = ns && PC.textFlow(B.items[ns.it], B.items[c.it], ns, c);
+      const cut = !prev || gap || flow.word;
+      // 同じ行で字の大きさ1つ分より狭い空きは欄の境界にしない。
+      const sft = cut && flow && flow.same && !flow.field && flow.gap >= 0;
       let first = true;   // 字の並びの位置は UTF-16 の単位で数える(indexOf の位置とそろえる。「𠮷」のような字があっても位置がずれない)
       for (const ch of low(c.c)) if (ch.trim()) for (let u = 0; u < ch.length; u++) { s.push(ch[u]); at.push(j); bnd.push(first && cut); soft.push(first && sft); first = false; }
       prev = c; gap = false; ns = c;
@@ -109,12 +107,12 @@
   // 字の行(仕上がりの内側)。1字ずつ置かれた縦組みの字は、1字ずつの行になる
   //   高さは文字列(item)の枠で見る(字の枠は描いた字の形に合わせて縮めてあり、「h」「a」「.」で高さが違うため)
   function linesOf(P) {
-    const B = P.B, yb = j => B.items[B.chars[j].it].box, js = [...new Set(P.at)].sort((a, b) => { const p = yb(a), q = yb(b); return (p[1] + p[3]) - (q[1] + q[3]) || B.chars[a].box[0] - B.chars[b].box[0]; }), out = [];
+    const B = P.B, item = j => B.items[B.chars[j].it], yb = j => item(j).box, js = [...new Set(P.at)].sort((a, b) => { const p = yb(a), q = yb(b); return (p[1] + p[3]) - (q[1] + q[3]) || B.chars[a].box[0] - B.chars[b].box[0]; }), out = [];
     for (const j of js) {
       const ib = yb(j), b = [B.chars[j].box[0], ib[1], B.chars[j].box[2], ib[3]], h = Math.max(1, b[3] - b[1]), cy = (b[1] + b[3]) / 2;
-      const ln = out.find(l => Math.abs(l.cy - cy) < 0.5 * Math.min(h, l.h) && b[0] - l.x1 < 3 * h && l.x0 - b[2] < 3 * h);
+      const ln = out.find(l => PC.sameTextLine(l.item, item(j)) && b[0] - l.x1 < Math.max(l.item.size, item(j).size) && l.x0 - b[2] < Math.max(l.item.size, item(j).size));
       if (ln) { ln.js.push(j); ln.x0 = Math.min(ln.x0, b[0]); ln.x1 = Math.max(ln.x1, b[2]); }
-      else out.push({ js: [j], cy, h, x0: b[0], x1: b[2] });
+      else out.push({ js: [j], cy, h, x0: b[0], x1: b[2], item: item(j) });
     }
     return out;
   }

@@ -17,12 +17,9 @@
         const c = B.chars[i];
         if (skip.has(c.it) || c.ocr) continue;
         if (p) {
-          // 同じ文字列のまとまりの中は元の空白だけで切る(字の枠は描画に合わせて縮めてあり、字の間のすきまは語の切れ目にならない)。
-          //   まとまりの間は、行が変わるか、字の大きさの2割より広いすきまで切る
-          const h = Math.max(1, Math.min(p.box[3] - p.box[1], c.box[3] - c.box[1])), size = (B.items[c.it] || {}).size || h;
-          const same = Math.min(p.box[3], c.box[3]) - Math.max(p.box[1], c.box[1]) > 0.3 * h;
-          if (p.it !== c.it && !same && p.c === '-' && /[A-Za-z]/.test(s[s.length - 2] || '') && /[a-z]/.test(c.c)) { s = s.slice(0, -1); at.pop(); }
-          else if (c.sp || (p.it !== c.it && (!same || c.box[0] - p.box[2] > 0.2 * size))) { s += ' '; at.push(-1); }
+          const flow = PC.textFlow(B.items[p.it], B.items[c.it], p, c);
+          if (!flow.same && p.c === '-' && /[A-Za-z]/.test(s[s.length - 2] || '') && /[a-z]/.test(c.c)) { s = s.slice(0, -1); at.pop(); }
+          else if (flow.word) { s += ' '; at.push(-1); }
         }
         for (const ch of c.c) { s += ch; at.push(i); }
         p = c;

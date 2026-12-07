@@ -19,7 +19,7 @@
       for (let i = a; i < e; i++) {
         if (skip.has(B.chars[i].it) || B.chars[i].ocr) continue;   // OCR で読んだ字(読み違いがあり得る)は、成果物だけのチェックでは読まない
         const c = B.chars[i].c;
-        if (s.length === n0 || (p.it !== B.chars[i].it && B.chars[i].box[1] > p.box[3] - 0.3 * (p.box[3] - p.box[1]))) ls.add(s.length);
+        if (s.length === n0 || !PC.sameTextLine(B.items[p.it], B.items[B.chars[i].it])) ls.add(s.length);
         p = B.chars[i];
         for (let k = 0; k < c.length; k++) { s += c[k]; at.push(i); }
       }
