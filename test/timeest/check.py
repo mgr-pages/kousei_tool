@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import sys
 
-MARGIN = 1.5
+LOWER = 1.5
+UPPER = 1.8
 MARKER = '時間の検証: '
 TIMED = re.compile(r'^(.+?):\s+\d+件\s+(\d+(?:\.\d+)?)秒')
 
@@ -26,7 +27,7 @@ def read_cases(path, estimates):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='見込みが実測の1.5倍以上か確かめる')
+    parser = argparse.ArgumentParser(description='表示した見込みを実測の1.5〜1.8倍と比べる')
     parser.add_argument('log', type=Path, help='一式の出力ファイル、または個別ログのフォルダ')
     parser.add_argument('--estimates', type=Path, help='旧形式ログ用の見込み（表示名 → 秒のJSON）')
     args = parser.parse_args()
@@ -35,14 +36,27 @@ def main():
     if not cases:
         print('照合時間の検証: 比べられる記録がない', file=sys.stderr)
         return 1
-    bad = 0
+    low = high = 0
+    ratios = []
     for name, estimate, measured in cases:
-        if estimate is None or not math.isfinite(estimate) or estimate < measured * MARGIN:
-            got = 'なし' if estimate is None else f'{estimate:.2f}秒'
-            print(f'{name}: 見込み {got} / 実測 {measured:.2f}秒 / 必要 {measured * MARGIN:.2f}秒')
-            bad += 1
-    print(f'照合時間の検証: {len(cases) - bad}/{len(cases)}件が実測の{MARGIN}倍以上')
-    return int(bool(bad))
+        if not math.isfinite(measured) or measured <= 0 or estimate is None or not math.isfinite(estimate):
+            print(f'{name}: 見込みまたは実測の秒数が不明')
+            low += 1
+            continue
+        ratio = estimate / measured
+        ratios.append(ratio)
+        print(f'{name}: 見込み {estimate:.2f}秒 / 実測 {measured:.2f}秒 / {ratio:.3f}倍', end='')
+        if ratio < LOWER:
+            low += 1
+            print(f'（{LOWER}倍未満）', end='')
+        elif ratio > UPPER:
+            high += 1
+            print(f'（{UPPER}倍超）', end='')
+        print()
+    if ratios:
+        print(f'最小 {min(ratios):.3f}倍 / 最大 {max(ratios):.3f}倍')
+    print(f'照合時間の検証: {len(cases) - low - high}/{len(cases)}件が範囲内 / 下限未達・不明 {low}件 / 上限超 {high}件')
+    return int(bool(low))
 
 
 if __name__ == '__main__':
