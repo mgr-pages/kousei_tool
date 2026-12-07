@@ -13,11 +13,12 @@ from reportlab.pdfgen import canvas
 
 pdfmetrics.registerFont(TTFont('G', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'))
 W, H = 510, 590
+COMMA_BOX = (359, 397, 372, 413)
 lines = [
     ('観察会は、春に開きます。', '観察会は、夏に開きます。', '春', '「春」→「夏」に訂正', 'square', 'ok', 16),
     ('朝組　昼組', '星組　雲組', '朝組', '「朝組」→「星組」に訂正', 'thin', 'ok', 16),
     ('朝組　昼組', '星組　雲組', '昼組', '「昼組」→「雲組」に訂正', 'square', 'ok', 16),
-    ('木陰、で集まる', '木陰で集まる', '、', '「、」トル', 'strikeout', 'ok', 32),
+    ('木陰、で集まる', '木陰で集まる', '、', '「、」を取る', 'strikeout', 'ok', 32),
     ('持ち物は手帳です。', '持ち物は画板です。', '手帳', '「手帳」→「画板」に訂正', 'highlight', 'ok', 16),
     ('記録を残す。', '記録をあとで読み返し残す。', 'を', '（「を」のあとに）「あとで、読み返し」入レ（続けて）', 'caret', 'ng', 16),
     ('目印は青色です。', '目印は銀色です。', '青色', '「青色」→「銀色」に訂正', 'freetext', 'ok', 16),
@@ -53,6 +54,13 @@ def draw(path, product, bleed, tiled, control=False):
             continue
         c.setFont('G', size)
         c.drawString(32, H - baseline(i), new if product and not (control and old.startswith('、')) else old)
+    # 行末と次の行の途中に枠を掛け、別に描いた読点だけを消す。
+    c.setFont('G', 5.3)
+    c.drawString(316, H - 392, '観察の前に' + ('、明かりを消します。' if product else '明かりを消します。'))
+    c.drawString(328, H - 402, '照明を消したら、')
+    c.drawString(329, H - 410, '小さな星を探して、目を慣らします。')
+    if not product or control:
+        c.drawString(360, H - 412, '、')
     pic = Image.new('RGB', (460, 160))
     pic.putdata([(25, 35, 50) if (x + y) % 31 < 5 else
                  (105 + (x * 3 + y) % 135, 115 + (x + 2*y) % 120, 125 + y % 125)
@@ -73,8 +81,8 @@ def draw(path, product, bleed, tiled, control=False):
     else:
         c.drawImage(ImageReader(pic), left, bottom, width, height)
     # 写真に重なる小さい注と、改行位置が同じ本文。
-    c.setFont('G', 7)
-    c.drawString(left + 14, bottom + 25, '※星の位置は目安です。')
+    c.setFont('G', 6)
+    c.drawString(left - 3, bottom + 25, '※星の位置は目安です。')
     c.setFont('G', 12)
     c.drawString(300, 143, '夜空を見上げます。')
     c.drawString(300, 126, '見えた星を記録します。')
@@ -120,6 +128,18 @@ def annotate(source, dest, control=False):
             if control and old.startswith('、'):
                 item.update(status='ng', want='', found='、')
             truth.append(item)
+        box = pdf.Rect(316, 386, 401, 393)
+        a = page.add_rect_annot(box)
+        a.set_info(content='（「前に」のあとに）「、」入レ')
+        a.update()
+        truth.append(dict(note='（「前に」のあとに）「、」入レ', status='ok', box=list(box)))
+        box = pdf.Rect(COMMA_BOX)
+        note = '「、」トル'
+        a = page.add_rect_annot(box)
+        a.set_colors(stroke=(1, 0, 0))
+        a.set_info(content=note)
+        a.update()
+        truth.append(dict(note=note, status='ng' if control else 'ok', box=list(box), want='', found='、'))
         box = pdf.Rect(325, H - 96, 380, H - 39)
         note = 'QRコードを「https://example.invalid/moon」に差し替え'
         a = page.add_circle_annot(box)

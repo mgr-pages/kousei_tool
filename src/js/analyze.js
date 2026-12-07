@@ -268,17 +268,26 @@
     const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
     const x1 = Math.min(A.w, Math.ceil(box[2])), y1 = Math.min(A.h, Math.ceil(box[3]));
     const step = 5;
-    const radius = 5;
-    for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
-      const left = Math.max(0, x - radius), top = Math.max(0, y - radius);
-      const right = Math.min(A.w, x + radius + 1), bottom = Math.min(A.h, y + radius + 1);
-      let r = 0, g = 0, b = 0;
-      for (let yy = top; yy < bottom; yy++) for (let xx = left; xx < right; xx++) {
-        const k = (yy * A.w + xx) * 4;
-        r += A.d[k] - B.d[k]; g += A.d[k + 1] - B.d[k + 1]; b += A.d[k + 2] - B.d[k + 2];
+    const radius = 5, columns = Math.ceil((x1 - x0) / step);
+    let prev = new Uint8Array(Math.max(0, columns));
+    for (let y = y0; y < y1; y += step) {
+      const row = new Uint8Array(prev.length);
+      for (let x = x0; x < x1; x += step) {
+        const left = Math.max(0, x - radius), top = Math.max(0, y - radius);
+        const right = Math.min(A.w, x + radius + 1), bottom = Math.min(A.h, y + radius + 1);
+        let r = 0, g = 0, b = 0;
+        for (let yy = top; yy < bottom; yy++) for (let xx = left; xx < right; xx++) {
+          const k = (yy * A.w + xx) * 4;
+          r += A.d[k] - B.d[k]; g += A.d[k + 1] - B.d[k + 1]; b += A.d[k + 2] - B.d[k + 2];
+        }
+        const delta = Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) / ((bottom - top) * (right - left));
+        const i = (x - x0) / step;
+        if (delta >= 26) {
+          row[i] = 1;
+          if (prev[i] && i > 0 && row[i - 1] && prev[i - 1]) return true;
+        }
       }
-      const delta = Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) / ((bottom - top) * (right - left));
-      if (delta >= 26) return true;
+      prev = row;
     }
     return false;
   }
@@ -329,14 +338,39 @@
     const tx = At.chars.length && Bt.chars.length
       ? textDiffCore(At, Bt, nref.T, c0, ot, nt, merged, nref.crop, { annot: true }) : null;
     const shapeOnly = merged.filter(c => !c.fromText && !c.txt);
-    const onPhoto = c => [c.obox, c.nbox].some(b => inPics(b, oldPics) && inPics(b, newPics));
+    const photoOverlap = (b, pics) => b && pics.some(p => PC.gap(b, p) <= 1);
+    const onPhoto = c => [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) && photoOverlap(b, newPics));
+    // 写真の色が字に混ざる所は、PDFでその字に指定された塗りの色も見る。
+    const paintChange = c => {
+      if (!tx || !c.look || !c.obox || !c.nbox || (c.look === 'color' && !onPhoto(c))) return 0;
+      const o = [], n = [];
+      At.chars.forEach((ch, i) => { if (!PC.outside(c.obox, toNew(ch.box.map(v => v * PC.S)))) o.push(i); });
+      Bt.chars.forEach((ch, j) => { if (!PC.outside(c.nbox, ch.box.map((v, k) => (v - c0[k % 2]) * PC.S))) n.push(j); });
+      if (!o.length || o.length !== n.length) return 0;
+      const target = new Set(n);
+      let changed = false;
+      for (const i of o) {
+        const j = tx.links.get(i), a = At.chars[i], b = Bt.chars[j];
+        if (!target.has(j) || a.c !== b.c || !(a.fill >= 0 && b.fill >= 0)) return 0;
+        const p = toNew(a.box.map(v => v * PC.S));
+        const q = b.box.map((v, k) => (v - c0[k % 2]) * PC.S);
+        if (p.some((v, k) => Math.abs(v - q[k]) > 0.4 * (p[3] - p[1]))) return 0;
+        changed ||= a.fill !== b.fill;
+      }
+      return changed ? 1 : -1;
+    };
     // 画像の分け方が違うときは、再圧縮や再描画の細かい色の揺れも調べる。
     const rasterNoise = c => onPhoto(c) && !styleChange(c) &&
       !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)));
     const sameText = c => tx && c.textSame && !c.look;
-    const remove = new Set(shapeOnly.filter(c => rasterNoise(c) || (sameText(c) && !styleChange(c))));
+    const remove = new Set(shapeOnly.filter(c => {
+      if (styleChange(c)) return false;
+      const paint = paintChange(c);
+      if (paint) return paint < 0;
+      return rasterNoise(c) || sameText(c) || (c.look === 'same_look' && c.before && c.before === c.after && c.obox && c.nbox && ov(c.obox, c.nbox));
+    }));
     for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
-    for (const c of shapeOnly) if (c.look !== 'color' && (inPics(c.obox, oldPics) || inPics(c.nbox, newPics))) {
+    for (const c of shapeOnly) if (c.look !== 'color' && [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) || photoOverlap(b, newPics))) {
       Object.assign(c, { before: '', after: '', show: '図版・字形の変化', diff: null, picture: true });
     }
     const layout = layoutChanges(ot, ol, nt, nl, pairs);
@@ -377,7 +411,7 @@
       const box = n.paths.some(path => path.length)
         ? union(n.paths.flatMap(path => path.map(([x, y]) => [x, y, x, y]))) : n.box;
       const place = box.map((v, k) => v + (k < 2 ? -1 : 1) * PC.S);
-      an.push({ kind: 'area', object: true, box: place, how: `${ANN[n.type]}(注釈)`, stroke: -1, note: n.text, thread: !!n.thread });
+      an.push({ kind: 'area', object: true, annotationType: n.type, box: place, how: `${ANN[n.type]}(注釈)`, stroke: -1, note: n.text, thread: !!n.thread });
     }
     for (const n of notes) {   // 挿入の注釈は位置情報から直接読む
       if (n.type !== 'Caret') continue;
@@ -3027,6 +3061,23 @@
       if (!tgt.insert) return null;
       const hits = a.hit.filter(c => c.fromText && !c.before && c.after).sort((x, y) => x.nbox[1] - y.nbox[1] || x.nbox[0] - y.nbox[0]);
       return hits.length ? show(key(hits.map(c => c.after).join(''))) : null;
+    }
+    // 枠の中に独立した1字の描画があれば、隣の行の同じ字より先に調べる。
+    if (a.annotationType === 'Square' && !want && !tgt.place && [...needle].length === 1) {
+      const single = [];
+      A.forEach((c, i) => {
+        if (c.single && key(c.c) === needle && !PC.outside(a.box, boxOf(c.box))) single.push(i);
+      });
+      if (single.length === 1) {
+        const [i] = single, b = boxOf(A[i].box), h = b[3] - b[1];
+        const remains = B.some((c, j) => {
+          if (key(c.c) !== needle || (!c.single && links.get(i) !== j)) return false;
+          const q = c.box.map((v, k) => (v - c0[k % 2]) * PC.S);
+          const [x, y] = PC.center(b), [u, v] = PC.center(q);
+          return Math.abs(y - v) <= 0.4 * h && Math.abs(x - u) <= h;
+        });
+        return show(remains ? needle : '');
+      }
     }
     const candidates = [];
     for (let i = 0; i < A.length; i++) {
