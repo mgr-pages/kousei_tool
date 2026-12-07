@@ -337,6 +337,7 @@
     const { At, Bt } = nref;
     const tx = At.chars.length && Bt.chars.length
       ? textDiffCore(At, Bt, nref.T, c0, ot, nt, merged, nref.crop, { annot: true }) : null;
+    if (!tx) nref.unchecked?.(At.chars.length && Bt.chars.length ? '対応する字が少ないため、字形で照合' : '片方に文字データがないため、字形で照合');
     const shapeOnly = merged.filter(c => !c.fromText && !c.txt);
     const photoOverlap = (b, pics) => b && pics.some(p => PC.gap(b, p) <= 1);
     const onPhoto = c => [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) && photoOverlap(b, newPics));
@@ -814,7 +815,12 @@
     mergeNumbers(ch, sp.ot, oc, sp.nt, nc);
     describe(ch, sp.ot, sp.ol, sp.nt, sp.nl, oc, nc);
     let tmov = [];
-    if (digital && nref) { step('文字データを比べています', 0.85); const tx = await textDiffChanges(src, p, A, s, sp, ch, nref); if (tx) tmov = tx.moved; }
+    if (digital && nref) {
+      step('文字データを比べています', 0.85);
+      const tx = await textDiffChanges(src, p, A, s, sp, ch, nref);
+      if (tx) tmov = tx.moved;
+      else nref.unchecked?.('対応する文字データが少ないため、字形で照合');
+    }
     if (window.__pcDebug && typeof window.__pcDebug === 'object') window.__pcDebug.scan = { ot: sp.ot.map(t => t.box), nt: sp.nt.map(t => t.box), oc, nc, ch: ch.map(c => ({ oi: c.oi, nj: c.nj, show: c.show })) };
     ch.push(...layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs));
     step('写真・図版を比べています', 0.86); await PC.tick();
@@ -1109,7 +1115,7 @@
     let blocks = noText ? [] : PC.collatePage(A, nq.B, pr, pr.free ? nq.usedFree : nq.used, nq.notes);
     // 原稿の字が成果物に見当たらない所の近くに、文字データのない文字らしい所(アウトライン化・画像の文字)があれば、そこだけ OCR で
     //   読んだ字を足して照合し直す(位置の手がかりのない原稿は、ページの候補のうちインクの多いものから)
-    if (!noText && PC.ocrAvailable && PC.ocrAvailable()) {
+    if (!noText && PC.ocrAugment) {
       const added = await PC.ocrAugment(nq.doc, nq.q, nq.B, null, missAreas(A, blocks, pr.free ? null : pr.Tt || pr.T), s => step(s, 0.5));
       if (added) {
         growUsed(nq);
@@ -1525,7 +1531,7 @@
   //   旧版の各ページが成果物のどのページ・範囲に当たるかを求め、字の並びで対応づける(同じレイアウトなら、同じ位置の同じ字で直す: posFirst)
   //   返り値: 成果物のページ → { B, st: 字ごとに 0=旧版にない・1=旧版と同じ・2=旧版の別の字から変わった, gone: 旧版から消えた字の続き, maps }
   //   step(知らせ, 進み 0〜1): ページの対応を調べる所と、旧版のページごとの比べ合わせに、見込みの時間(PC.COST)で割り振る
-  async function oldDiff(oldDoc, newDoc, NQ, step, JP) {
+  async function oldDiff(oldDoc, newDoc, NQ, step, JP, unchecked) {
     const src = { numPages: oldDoc.numPages, page: p => ({ doc: oldDoc, i: p }), label: () => null, image: async p => ({ img: await PC.renderPage(oldDoc, p, 300, false), dpi: 300 }) };
     const C = PC.COST, n = oldDoc.numPages, wp = C.pairNew * newDoc.numPages + C.pairOld * n, a = wp / (wp + C.oldCmp * n);
     const pairs = await PC.pairPages(src, newDoc, (s, f) => step('旧版との対応：' + s, a * f), '旧版'), out = new Map();
@@ -1540,6 +1546,7 @@
       //   (これまでは何も比べずに飛ばしていたため、画像が違っても0件になった)。成果物のページにだけ文字データがないときは、下の字の比べ合わせ
       //   (成果物のその辺りを OCR で読む)を通し、字で位置を合わせられなければ、そこで画像のずらし方で合わせる
       if (!A.chars.length) {
+        unchecked(`旧版 ${p + 1}ページ`, null, '旧版に文字データがないため、見た目で照合');
         pr.Tr = pr.same ? await imageShift(oldDoc, p, newDoc, pr.q, pr.T) : null;
         o.maps.push({ p, T: pr.T, Tr: pr.Tr || null, img: true, noText: true });
         continue;
@@ -1548,7 +1555,7 @@
       let blocks = PC.collatePage(A, o.B, opt, o.used, new Set());
       // 片方にだけ文字データがある所(どちらかで文字をアウトライン化・画像化した所)は、もう片方のその辺りを OCR で読んで比べ直す
       //   旧版の字が成果物に見当たらない所 → 成果物のその辺り。成果物の字(この旧版のページの範囲)が旧版に当たらない所 → 旧版のその辺り
-      if (PC.ocrAvailable && PC.ocrAvailable() && pr.T) {
+      if (PC.ocrAugment && pr.T) {
         const toNew = missAreas(A, blocks, pr.T), hit = new Set(blocks.flatMap(b => b.ops.filter(x => x.length === 3).map(x => x[2]))), R = pr.region, inv = PC.invT(pr.T);
         //   成果物の字のうち、この旧版のページの範囲にあって旧版に当たらない字の続き(まとまりごと)
         const inR = c => { const [x, y] = PC.center(c.box); return R && x >= R[0] && x <= R[2] && y >= R[1] && y <= R[3]; }, toOld = [];
@@ -1558,6 +1565,7 @@
         flush();
         const addN = toNew.length ? await PC.ocrAugment(newDoc, pr.q, o.B, null, toNew, s => prog(`成果物 ${pr.q + 1}ページ目：${s}`)) : 0;
         const addO = toOld.length ? await PC.ocrAugment(oldDoc, p, A, null, toOld, s => prog(`旧版 ${p + 1}ページ目：${s}`)) : 0;
+        for (const x of A.ocrIssues || []) unchecked(`旧版 ${p + 1}ページ`, x.box, x.reason);
         if (addN || addO) {
           if (NQ.has(pr.q)) growUsed(NQ.get(pr.q));
           o.used = grow(snap, o.B.chars.length); o.st = grow(o.st, o.B.chars.length);
@@ -3467,6 +3475,11 @@
   PC.analyze = async opts => {
     const { marks: src, newDoc } = opts, prog = opts.progress || (() => {});
     const cb = new PC.Codebook(), P = [], npages = src.numPages, warn = [];
+    const unchecked = (page, box, reason) => {
+      const where = box ? `（左上から ${box.map(v => Math.round(v * 10) / 10).join('・')}pt）` : '（ページ全体）';
+      const note = `${page}${where}は文字として確かめていません（${reason}）`;
+      if (!warn.includes(note)) warn.push(note);
+    };
     // 進み具合のバー: 段階ごとの見込みの時間(PC.COST)で割り振る(PC.progressPlan)。照合の方法(原稿・旧版・成果物だけ)で通る段階が違うので、
     //   通る段階だけを並べる。原稿のページの種類は、最初はファイルごとに1ページ目で決め、ページの対応が分かったら(対応のないページ・
     //   レイアウトの違うページ)残りを割り振り直す
@@ -3627,7 +3640,8 @@
         d3.thumbs = { left: await toThumb(d3.left), right: await toThumb(d3.right) }; d3.left = d3.right = null;
         put(d3); continue;
       }
-      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT, At, Bt }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same);
+      const noText = reason => unchecked(`成果物 ${pr.q + 1}ページ`, crop, reason);
+      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT, At, Bt, unchecked: noText }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop, unchecked: noText }, same);
       if (d.kind === 'scan' && d.matched < 40) warn.push(`${p + 1}ページ目は、原稿と成果物の位置がうまく合いません（ページの向きを確かめてください）`);
       step('表示用の画像を作成', 0.96); await PC.tick();
       d.q = pr.q; d.crop = crop; d.extra = [];
@@ -3648,8 +3662,11 @@
     await mergePages(P, src, JP, newDoc, NQ, warn);
     await recordPages(P, src, JP, newDoc, NQ, warn);
     // 旧版(任意)があれば、成果物の字が旧版から変わったかを求める(原稿のない部分の変化・前回のままの見分けに使う)
-    const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP) : null;
+    const OLD = opts.oldDoc ? await oldDiff(opts.oldDoc, newDoc, NQ, (s, f) => G.at('old', s, f), JP, unchecked) : null;
     if (OLD) await relax();
+    for (const { q, B } of JP) for (const x of B.ocrIssues || []) unchecked(`成果物 ${q + 1}ページ`, x.box, x.reason);
+    const noTrim = JP.filter(({ B }) => !B.trim).map(({ q }) => q + 1);
+    if (noTrim.length) warn.push(`成果物の${spans(noTrim)}ページ目は、仕上がり枠（TrimBox）がないか読み取れなかったため、仕上がり線を確かめていません`);
     if (OLD) for (const d of P) if (d.kind === 'content' && OLD.byQ.has(d.q)) d.oldSt = OLD.byQ.get(d.q).st;
     leftovers(P, NQ, OLD && OLD.byQ);
     if (OLD) await oldChanges(P, OLD, newDoc);
