@@ -445,12 +445,14 @@
       //   どの字形・画像にも当たらない(字形のまとまりが大きいときの一部だけ・字のない所に引いたものなど)ものも捨てず、位置で照合する
       else an.push({ kind: 'area', ...base });
     }
-    //   テキストボックスの注釈(全体指示でないもの): 打ち込んだ文字を、同じ行の近く(横に 120画素＝約15mm 以内)の、まだコメントのない指示に添える
+    //   テキストボックスの注釈(全体指示でないもの): 打ち込んだ文字を、同じ行の近く(行高の4倍以内)の、まだコメントのない指示に添える
     //   (取り消し線の横に直す文字を打ち込んだもの)。なければ、その枠を指示の所とする(描画は赤字の印として読んでいない: PC.typedNote)
     for (const n of notes) {
       if (!PC.typedNote(n)) continue;
       const vo = a => Math.min(a.box[3], n.box[3]) - Math.max(a.box[1], n.box[1]), gx = a => Math.max(0, a.box[0] - n.box[2], n.box[0] - a.box[2]);
-      const near = an.filter(a => a.note === undefined && vo(a) >= 0.5 * Math.min(a.box[3] - a.box[1], n.box[3] - n.box[1]) && gx(a) <= 120).sort((x, y) => gx(x) - gx(y))[0];
+      // 4行高までを隣の書き込みとする。指示が細い線なら、線の太さからではなく当たった字から行高を求める。
+      const height = a => Math.max(a.box[3] - a.box[1], ...[...(a.toks || [])].map(j => ot[j].box[3] - ot[j].box[1]));
+      const near = an.filter(a => a.note === undefined && vo(a) >= 0.5 * Math.min(a.box[3] - a.box[1], n.box[3] - n.box[1]) && gx(a) <= 4 * height(a)).sort((x, y) => gx(x) - gx(y))[0];
       if (near) near.note = n.text;
       else an.push({ kind: 'area', how: 'テキスト(注釈)', box: n.box.map(Math.trunc), quads: [n.box.map(Math.trunc)], under: '', stroke: -1, note: n.text });
     }
