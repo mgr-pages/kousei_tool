@@ -107,13 +107,18 @@
     return `${min ? min + '分' : ''}${rest || !min ? rest + '秒' : ''}`;
   };
   PC.timeLabel = estimate => {
-    if (typeof estimate === 'number') return `約${duration(PC.roundTime(estimate))}`;
-    const upper = PC.roundTime(estimate.upper), lower = Math.min(upper, PC.roundTime(estimate.lower));
+    const scalar = typeof estimate === 'number';
+    const upper = PC.roundTime(scalar ? estimate : estimate.upper);
+    if (upper === 0) return 'まもなく終わります';
+    if (scalar) return `約${duration(upper)}`;
+    const lower = Math.min(upper, PC.roundTime(estimate.lower));
+    if (lower === 0) return `0秒〜約${duration(upper)}`;
     return upper <= 1.25 * lower ? `約${duration(upper)}` : `約${duration(lower)}〜${duration(upper)}`;
   };
   PC.remainingTime = (prior, elapsed, frac) => {
     const floor = Math.max(0, prior.lower - elapsed);
+    if (frac < 0.1) return { lower: floor, upper: Math.max(0, prior.upper - elapsed) };
     // 進み具合が分かってからも開始前の上限で長い表示が続かないよう、下限の残りだけを下支えにする。
-    return frac < 0.1 ? floor : Math.max(floor, MARGIN * elapsed * (1 - frac) / frac);
+    return Math.max(floor, MARGIN * elapsed * (1 - frac) / frac);
   };
 })();
