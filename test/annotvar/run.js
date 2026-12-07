@@ -20,7 +20,10 @@ const path = require('path');
     });
     const { estimate, seconds, ...report } = result;
     fs.writeFileSync(out, JSON.stringify(report));
-    if (estimate != null) console.log(`時間の検証: ${JSON.stringify({ case: path.basename(out, '.json'), estimate, measured: seconds })}`);
+    if (estimate != null) {
+      const { lower, upper } = typeof estimate === 'number' ? { lower: estimate, upper: estimate } : estimate;
+      console.log(`時間の検証: ${JSON.stringify({ case: path.basename(out, '.json'), lower, upper, measured: seconds })}`);
+    }
   } finally {
     await browser.close();
   }

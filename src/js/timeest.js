@@ -1,32 +1,42 @@
-// 開始前の処理時間。PC.COST は照合中のバーの配分に使う。この表は一式の実測から待ち時間を多めに見積もるためのもの。
+// 開始前の処理時間。PC.COST は照合中のバーの配分に使う。この表は一式の実測から待ち時間を見積もるためのもの。
 'use strict';
 (() => {
   const A4 = 595 * 842;
-  // 同じような入力でも利用者のPCでは約1.3倍かかった。検証環境向けの積み上げに、PCの速さの余裕として1.5倍を掛ける。
+  // 検証環境の秒数を積み上げたあとで、余裕を1.5倍取る。
   const MARGIN = 1.5;
-  // PDFのページ寸法は全ページを読む。画像・注釈は描画命令などの読み取りが重いので、先頭・中央・末尾だけ調べる。
+  // 面積は全ページ、描画命令と文字・注釈は先頭・中央・末尾のページを調べる。
   PC.timePdf = async (doc, marks) => {
     const n = doc.numPages, sample = new Set([1, Math.ceil(n / 2), n]);
-    let area = 0, large = 0, images = 0, mk = marks ? 'annot' : null;
+    let area = 0, large = 0, chars = 0, paths = 0, counted = 0, mk = marks ? 'annot' : null;
     for (let i = 1; i <= n; i++) {
-      const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
+      const page = await doc.getPage(i), vp = page.getViewport({ scale: 1 });
       const a = vp.width * vp.height;
-      area += Math.max(0.5, a / A4);
+      area += a / A4;
       large += Math.max(0, (a - PC.MEM.px / PC.S ** 2) / A4);
       if (!sample.has(i)) continue;
       try {
-        const boxes = await PC.imageBoxes(doc, i - 1);
-        images = Math.max(images, boxes.length);
-        if (marks && mk !== 'scan') {
+        const text = await PC.textChars(doc, i - 1);
+        let pathCount = 0;
+        if (!marks) {
+          const { fnArray } = await page.getOperatorList();
+          for (const op of fnArray) if (op === pdfjsLib.OPS.constructPath) pathCount++;
+          page.cleanup();
+        } else if (mk !== 'scan') {
+          const boxes = await PC.imageBoxes(doc, i - 1);
           const ann = await PC.annotations(doc, i - 1);
-          if (ann.length && (await PC.textChars(doc, i - 1)).length) continue;
-          mk = boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * a) ? 'scan' : 'digital';
+          if (!(ann.length && text.length)) {
+            mk = boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * a) ? 'scan' : 'digital';
+          }
         }
+        chars += text.length;
+        paths += pathCount;
+        counted++;
       } catch (err) {
         if (marks) mk = 'scan';
       }
     }
-    return { area, large, images: images * n, mk };
+    const scale = counted ? n / counted : 0;
+    return { area, large, chars: counted ? chars * scale : undefined, paths: paths * scale, mk };
   };
 
   PC.timeData = pages => {
@@ -37,40 +47,79 @@
     };
   };
 
-  PC.estimateTime = ({ marks, nw, old }) => {
-    const pages = L => L.reduce((n, e) => n + (e.pages || 0), 0);
-    const pdfCost = (e, draw) => {
-      const m = e.time || {};
-      // 描画の画素数、上限を超える大きなページ、配置画像、圧縮された画像などの読み込み。
-      return draw * (m.area ?? e.pages ?? 1) + 2 * (m.large || 0) + 0.15 * (m.images || 0) + (e.size || 0) / 2e6;
-    };
-    const nNew = pages(nw), nOld = pages(old), nMarks = pages(marks);
-    // 辞書などの準備と、成果物の描画・チェック・結果のまとめ。
-    let t = 6 + nw.reduce((s, e) => s + pdfCost(e, 3), 0);
-    if (nMarks || nOld) {
-      // 文字データがあるPDFでも、一部の文字が図形や画像の場合は OCR に進む。開始前には分からないので余裕を取る。
-      t += 7 + nw.reduce((s, e) => s + 6 * (e.time?.area ?? e.pages ?? 1), 0);
-    }
-    for (const e of marks) {
-      if (PC.dataKind(e)) {
-        // 表・索引・差し込み印刷では、仮想ページ数のほか、表の行や字の数でも手間が増える。
-        t += 2 * e.pages + (e.time?.rows || 0) / 40 + (e.time?.chars || 0) / 2500;
-      } else {
-        // スキャンは300dpiで読み、位置合わせなど画素を扱う段階が多い。
-        const draw = { annot: 6, digital: 18, scan: 22 }[e.time?.mk || 'scan'];
-        t += 2 * e.pages + pdfCost(e, draw);
-      }
-    }
-    // 旧版は文字と見た目の両方を比べる。ページの対応では組み合わせも調べる。
-    t += old.reduce((s, e) => s + 3 * e.pages + pdfCost(e, 7), 0);
-    t += 0.002 * nNew * (nMarks + nOld);
-    return t * MARGIN;
+  PC.timeFeatures = ({ marks, nw, old }) => {
+    const sum = (files, value) => files.reduce((n, e) => n + value(e), 0);
+    const pages = files => sum(files, e => e.pages || 0);
+    const area = files => sum(files, e => e.time?.area ?? e.pages ?? 1);
+    const chars = files => sum(files, e => e.time?.chars ?? 0);
+    const data = marks.filter(e => PC.dataKind(e)), pdf = marks.filter(e => !PC.dataKind(e));
+    const annot = pdf.filter(e => e.time?.mk === 'annot');
+    const digital = pdf.filter(e => e.time?.mk === 'digital');
+    const scan = pdf.filter(e => !e.time?.mk || e.time.mk === 'scan');
+    const nNew = pages(nw), newChars = chars(nw);
+
+    const digitalArea = digital.length && nNew ? area(digital) / pages(digital) : 0;
+    const newArea = nNew ? area(nw) / nNew : 0;
+    const oldText = old.filter(e => e.time?.chars !== 0), oldChars = chars(old);
+    return [
+      // 校正チェック、ページの対応、大判の超過面積。
+      1, nNew, nNew * pages(marks), sum([...nw, ...old, ...pdf], e => e.time?.large ?? 0),
+      // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積。
+      Number(!!annot.length), area(annot),
+      digitalArea && newArea ? Math.min(digitalArea, newArea) / Math.max(digitalArea, newArea) : 0,
+      nNew ? chars(digital) / 1000 : 0, area(scan),
+      // データ原稿の字と表の行、成果物の図形と字。
+      chars(data) / 1000, sum(data, e => e.time?.rows ?? 0) / 100,
+      data.length ? Math.log1p(sum(nw, e => e.time?.paths ?? 0)) : 0, data.length ? newChars / 1000 : 0,
+      // 旧版の文字照合と、片方だけにある字のOCRの負荷。
+      Number(!!oldText.length), area(oldText),
+      oldText.length ? Math.abs(oldChars - newChars) / Math.max(1, oldChars, newChars) : 0,
+    ];
   };
 
-  PC.timeLabel = sec => sec <= 60 ? '1分以内' : `約${Math.ceil(sec / 60)}分`;
+  const UPPER = [
+    5.5794, 0.755101, 0.14305, 21.065849,
+    12.636287, 1.140965, 27.993372, 9.847429, 17.661948,
+    0.004902, 0.723179, 6.010623, 0.182509,
+    9.351701, 0.3364, 10.608335,
+  ];
+  // 2回の実測の平均を、上限と同じ特徴量で50%分位点回帰した係数。
+  const LOWER = [
+    2.470991, 0.055059, 0.006363, 0.0,
+    0.0, 5.568794, 20.455515, 2.167537, 16.899047,
+    0.624529, 0.79896, 4.225322, 0.127999,
+    0.0, 1.78039, 6.842661,
+  ];
+  PC.estimateTime = lists => {
+    const x = PC.timeFeatures(lists);
+    const sec = coeff => PC.roundTime(MARGIN * coeff.reduce((n, c, i) => n + c * x[i], 0));
+    const upper = sec(UPPER);
+    return { lower: Math.min(upper, sec(LOWER)), upper };
+  };
+
+  PC.roundTime = sec => {
+    const step = sec <= 30 ? 1 : sec <= 120 ? 5 : sec <= 600 ? 15 : 60;
+    return step * Math.ceil(sec / step);
+  };
+
+  const duration = sec => {
+    const min = Math.floor(sec / 60), rest = sec % 60;
+    return `${min ? min + '分' : ''}${rest || !min ? rest + '秒' : ''}`;
+  };
+  PC.timeLabel = estimate => {
+    const scalar = typeof estimate === 'number';
+    const upper = PC.roundTime(scalar ? estimate : estimate.upper);
+    if (upper === 0) return 'まもなく終わります';
+    if (scalar) return `約${duration(upper)}`;
+    const lower = Math.min(upper, PC.roundTime(estimate.lower));
+    if (lower === 0) return `約${duration(upper)}以内`;
+    return upper <= 1.25 * lower ? `約${duration(upper)}` : `約${duration(lower)}〜${duration(upper)}`;
+  };
   PC.remainingTime = (prior, elapsed, frac) => {
-    const rate = frac >= 0.1 ? MARGIN * elapsed / frac : 0;
-    // バーの配分と実際の時間にはずれがある。先に出した目安の残りと、進み具合から求めた残りの長い方を使う。
-    return Math.max(prior - elapsed, Math.max(prior, rate) * (1 - frac));
+    const floor = Math.max(0, prior.lower - elapsed);
+    const ceiling = Math.max(0, prior.upper - elapsed);
+    if (frac < 0.1) return { lower: floor, upper: ceiling };
+    const projected = MARGIN * elapsed * (1 - frac) / frac;
+    return Math.max(floor, ceiling > 0 ? Math.min(projected, ceiling) : projected);
   };
 })();

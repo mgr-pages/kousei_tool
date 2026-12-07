@@ -465,7 +465,7 @@
   });
 
   // ---- 照合の実行 ----
-  const ETA = { t0: 0, prior: 0, msg: '', frac: 0, timer: null };
+  const ETA = { t0: 0, prior: { lower: 0, upper: 0 }, msg: '', frac: 0, timer: null };
   const etaText = () => {
     if (S.abort || ETA.frac >= 1) return '';
     const r = PC.remainingTime(ETA.prior, (performance.now() - ETA.t0) / 1000, ETA.frac);
