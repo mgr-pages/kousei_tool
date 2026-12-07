@@ -86,16 +86,14 @@
       if (!js.length) return;
       out.push({ q: P[n].q, box: PC.union(js.map(j => P[n].B.chars[j].box)), kind, level, show: s.substr(i, len), want, msg, ctx: [s.slice(Math.max(0, i - 12), i).replace(/^.*\n/s, ''), s.slice(i + len, i + len + 12).replace(/\n.*$/s, '')] });
     };
-    // 成果物全体での語の数(何度も出てくる辞書にない語は、商品名・固有名詞として読まない)
-    const cnt = new Map();
-    views.forEach(v => { for (const m of v.s.matchAll(/[A-Za-z]+/g)) cnt.set(m[0].toLowerCase(), (cnt.get(m[0].toLowerCase()) || 0) + 1); });
+    const suggestions = new Map();
     // 年(年の書いていない英語の日付は、成果物にいちばん多く出てくる年で計算する)
     const years = new Map(); views.forEach(v => { for (const m of v.s.matchAll(/(?<!\d)(19|20)\d{2}(?!\d)/g)) years.set(+m[0], (years.get(+m[0]) || 0) + 1); });
     const yDoc = [...years].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0], now = new Date().getFullYear();
 
     views.forEach(({ s }, n) => {
       // 辞書にない語(つづりの誤り?)。ハイフンでつないだ語は分けて調べる。2字以下・大文字だけの5字以下(略語)・途中に大文字がある語(商品名)・数字に続く語(品番)、
-      //   成果物に3回以上出てくる語・カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
+      //   カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
       for (const m of s.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*/g)) {
         const prev = s[m.index - 1] || '', next = s[m.index + m[0].length] || '';
         if (/[0-9_#@&]/.test(prev) || /[0-9_@]/.test(next) || (prev === '-' && /\d/.test(s[m.index - 2] || '')) || (next === '-' && /\d/.test(s[m.index + m[0].length + 1] || ''))) continue;
@@ -108,8 +106,8 @@
           if (w.replace(/'/g, '').length < 3 || /[a-z][A-Z]/.test(w) || (isAll(w) && w.length <= 5) || known(w)) continue;
           if (/'/.test(w) && known(w.split("'")[0])) continue;
           if ((isCap(w) || isAll(w)) && ROMAJI.test(w.toLowerCase())) continue;
-          if ((cnt.get(w.toLowerCase().replace(/'.*$/, '')) || 0) >= 3) continue;
-          const want = suggest(w);
+          if (!suggestions.has(w)) suggestions.set(w, suggest(w));
+          const want = suggestions.get(w);
           push(n, at0, w.length, 'spell', 'check', want, `辞書にない英単語です（つづりの誤りでないか確認。固有名詞・商品名なら問題ありません）${want ? `。候補：「${want}」` : ''}`);
         }
       }

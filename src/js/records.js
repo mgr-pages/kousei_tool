@@ -207,21 +207,18 @@
     // 商品の行で多く埋まっている列のうち、成果物に載らない列の数(商品マスタの一部の列だけを載せた表かどうかの目安)
     const filled = []; for (let c = 0; c < nc; c++) if (c !== kc && exact.filter(r => norm(r.row.cells[c] || '')).length >= 0.5 * exact.length) filled.push(c);
     const hidden = filled.filter(c => !fields.some(f => f.c === c)).length;
-    // 5) 商品ごとの結果: 型の所の値が表の値と合うか(品番が2か所以上で見つかったときは、どれかで合えばよい)
+    // 型の所に値を持つ品番の出現を1件ずつ照合する。値の欄のない本文中の参照は、ほかに商品行があれば除く。
     for (const r of R) {
       r.diffs = [];
       if (!r.anchors.length) continue;
-      for (const f of fields) {
-        const w = cellVal(f.kind, r.row.cells[f.c]);
-        if (w == null) continue;
-        let got = null, okv = false;
-        for (const a of r.anchors) {
-          const xs = valueAt(f, a, w);
-          if (xs.some(x => x.v === w)) { okv = true; break; }
-          //   (数・範囲・数の並びの列は、比べた値の形(桁区切りなし)で示す。字の列は、成果物の字のまま)
-          if (!got && xs.length) { const x = xs[0]; got = { t: f.kind === 'text' ? x.t : String(x.v), box: boxAt(a.p, x.i, x.n), p: a.p }; }
-        }
-        if (!okv) r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got });
+      const want = fields.map(f => ({ f, w: cellVal(f.kind, r.row.cells[f.c]) })).filter(x => x.w != null);
+      const rows = r.anchors.map(anchor => ({ anchor, cells: want.map(({ f, w }) => ({ f, w, xs: valueAt(f, anchor, w) })) }));
+      const hits = rows.filter(row => row.cells.some(x => x.xs.length));
+      for (const { anchor, cells } of hits.length ? hits : rows.slice(0, 1)) for (const { f, w, xs } of cells) {
+        if (xs.some(x => x.v === w)) continue;
+        const x = xs[0];
+        const got = x ? { t: f.kind === 'text' ? x.t : String(x.v), box: boxAt(anchor.p, x.i, x.n), p: anchor.p } : null;
+        r.diffs.push({ f, want: String(r.row.cells[f.c]).trim(), got, anchor });
       }
     }
     //   成果物にだけある品番: 表の品番と同じ形(英字と数字の両方を含む形)の、品番が続く所まるごとの字の並びで、どの行にも当てていないもののうち、

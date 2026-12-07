@@ -1261,6 +1261,12 @@
           : x.extra ? `同じ作りのほかのページ（${x.n}ページ）では、この位置の字はすべて差し込みの元の表の値です。「${x.show}」は元の表にない字なので、増えた字でないか確認してください`
           : `同じ作りのほかのページ（${x.n}ページ）では「${x.want}」です。差し込みの元の表にない字なので、ページごとに違う理由がないか確認してください`);
         d.jf = res.tmpl.filter(x => x.P === Pg).map(x => ({ q: Pg.q, kind: 'tmpl', level: 'check', show: x.show, want: x.extra ? '' : x.want, msg: tmsg(x), ctx: ['', ''], nbox: px(x.box || PC.mergeBox(Pg.B, x.js)), more: [] }));
+        for (const x of res.placeholders) {
+          const h = x.hits[0];
+          if (h.P !== Pg) continue;
+          const more = x.hits.slice(1).filter(y => y.P === Pg).map(y => px(PC.mergeBox(Pg.B, y.js)));
+          d.jf.push({ q: Pg.q, kind: 'tmpl', level: 'check', show: h.show, want: '', msg: `「${x.label}」は${x.hits.length}件とも「${h.show}」で、表の値（例「${x.example}」）と合いません。仮の文字が残っていないか確認してください`, ctx: ['', ''], nbox: px(PC.mergeBox(Pg.B, h.js)), more });
+        }
         entries.push(d);
       }
     }
@@ -1275,8 +1281,7 @@
     if (res.multi) warn.push(`成果物の${res.multi}ページは、1ページに2件以上の行が載っているようです。差し込み印刷の照合は1ページ1件（表・裏）のものだけに対応しているため、2件目以降の行は照合していません（「成果物に見当たらない行」として知らせることがあります）`);
     //   照合しなかった列(値のある行の3割未満でしか成果物に見つからず、成果物に載らない列とみなしたもの)を、列ごとに数えて知らせる
     //   (表のすべての行で書き方が違う列(電話番号の区切りなど)も、ここに入る。黙って照合から外さない)
-    const skipped = (res.cols || []).filter(c => !c.printed && c.n);
-    if (skipped.length) warn.push(`${names(new Set(skipped.map(c => c.t.sheet)))}のうち、成果物に載らない列とみなして照合していない列があります：${skipped.map(c => `${c.label}（値のある${c.n}行のうち、成果物に見つかった行 ${c.hit}）`).join('、')}。載るはずの列なら、成果物での書き方が表と違わないか確認してください`);
+    for (const c of res.cols) warn.push(`${sheets.get(c.t.sheet).label}の「${c.label}」（例「${c.example}」）は列として照合していません（${c.reason}、表の値が見つかった行 ${c.hit}/${c.n}）`);
     for (const m of res.missing) warn.push(`${sheets.get(m.t.sheet).label}の${m.rows.length}行（${m.rows.slice(0, 8).map(r => r.rn).join('・')}${m.rows.length > 8 ? 'ほか' : ''}行目）は、成果物に見当たりませんでした（作らないものなら問題ありません）`);
   }
   // 差し込み印刷の行ごとの照合の項目: 値が違う・見当たらない値。すべて一致したページは、まとめて1件(一覧には出さない)
@@ -1364,14 +1369,19 @@
       const main = qs.sort((a, b) => qs.filter(q => q === b).length - qs.filter(q => q === a).length)[0];
       const entries = new Map();
       for (const r of res.records) {
-        const [vi, box] = where.get(r) || [0, null], q = qOf(r) ?? main, key = vi + ':' + q;
-        if (!entries.has(key)) {
-          const right = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
-          // 原稿のある範囲(旧版との比べ合わせで使う): このページで見つかった品番のまわり
-          const bs = res.records.flatMap(r => r.anchors.filter(a => a.p.q === q).map(a => a.box)), u = bs.length ? PC.union(bs) : null, B = JP[q].B, m = 0.1 * Math.hypot(B.w, B.h);
-          entries.set(key, { kind: 'records', q, src: x.src, label: sh.name, res, recs: [], cov: u && [u[0] - m, u[1] - m, u[2] + m, u[3] + m], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: thumbs[vi], right } });
+        const [vi, box] = where.get(r) || [0, null], primary = qOf(r) ?? main;
+        const qs = new Set([primary, ...r.diffs.map(d => d.anchor.p.q)]);
+        for (const q of qs) {
+          const key = vi + ':' + q;
+          if (!entries.has(key)) {
+            const right = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
+            // 原稿のある範囲(旧版との比べ合わせで使う): このページで見つかった品番のまわり
+            const bs = res.records.flatMap(r => r.anchors.filter(a => a.p.q === q).map(a => a.box)), u = bs.length ? PC.union(bs) : null, B = JP[q].B, m = 0.1 * Math.hypot(B.w, B.h);
+            entries.set(key, { kind: 'records', q, src: x.src, label: sh.name, res, recs: [], cov: u && [u[0] - m, u[1] - m, u[2] + m, u[3] + m], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: thumbs[vi], right } });
+          }
+          const view = { ...r, fuzzy: q === primary ? r.fuzzy : null, diffs: r.diffs.filter(d => d.anchor.p.q === q) };
+          entries.get(key).recs.push({ r: view, box, badElsewhere: r.diffs.length > view.diffs.length });
         }
-        entries.get(key).recs.push({ r, box });
       }
       //   成果物にだけある品番(1件の組になっているもの)も出す(その成果物のページの最初の結果のページに)
       for (const c of res.extras || []) { const e = [...entries.values()].find(e => e.q === c.p.q); if (e) (e.extras || (e.extras = [])).push(c); }
@@ -1386,7 +1396,7 @@
   // 商品ごとの照合の項目
   function recordFindings(d, p, add) {
     const k = PC.S, px = b => b && b.map(v => v * k), res = d.res, ok = [], gone = [];
-    for (const { r, box } of d.recs) {
+    for (const { r, box, badElsewhere } of d.recs) {
       const ref = `${r.row.rn}行目`;
       if (!r.anchors.length) { gone.push({ r, box }); continue; }
       if (r.fuzzy) {   // かぎがそのままは見つからず、1字違いがある
@@ -1394,12 +1404,12 @@
         Object.assign(f, { segs: charSegs(r.key, r.fuzzy.t), same: false, pboxes: [px(box)], pnboxes: [px(r.fuzzy.box)], ref, rec: { kind: 'key', field: res.key.label, want: r.key, got: r.fuzzy.t } });
       }
       for (const x of r.diffs) {
-        const nb = x.got ? x.got.box : r.anchors[0].box;
+        const nb = x.got ? x.got.box : x.anchor.box;
         const f = add(p + 1, 'T', px(box), x.got ? x.got.t : '', x.f.label, '', '', px(nb));
         Object.assign(f, { segs: x.got ? charSegs(norm(x.want), x.got.t) : [['-', x.want]], same: false, pboxes: [px(box)], pnboxes: [px(nb)], ref, rec: { kind: 'field', field: x.f.label, want: x.want, got: x.got && x.got.t, key: r.key } });
         if (!x.got) f.approx = true;
       }
-      if (!r.fuzzy && !r.diffs.length) ok.push({ r, box });
+      if (!r.fuzzy && !r.diffs.length && !badElsewhere) ok.push({ r, box });
     }
     if (ok.length) {   // かぎも載る列もすべて一致した商品(まとめて1件。一覧には出さない)
       const f = add(p + 1, 'T', px(PC.union(ok.map(x => x.box).filter(Boolean))), '', '', '', '', px(PC.union(ok.flatMap(x => x.r.anchors.map(a => a.box)))));
@@ -1407,7 +1417,7 @@
     }
     // 成果物に見当たらない商品: 表の並びで続くものは1件にまとめる
     for (let i = 0; i < gone.length;) {
-      let e = i; while (e + 1 < gone.length && res.records.indexOf(gone[e + 1].r) === res.records.indexOf(gone[e].r) + 1) e++;
+      let e = i; while (e + 1 < gone.length && res.records.findIndex(r => r.row === gone[e + 1].r.row) === res.records.findIndex(r => r.row === gone[e].r.row) + 1) e++;
       const run = gone.slice(i, e + 1), bx = run.map(x => px(x.box)).filter(Boolean);
       const f = add(p + 1, 'T', bx.length ? PC.union(bx) : [0, 0, 10, 10], '', res.key.label, '', '', null);
       Object.assign(f, { segs: [['-', run.map(x => x.r.key).join('・')]], same: false, pboxes: bx, refs: run.map(x => `${x.r.row.rn}行目`), ref: `${run[0].r.row.rn}行目`, goneN: run.length > 1 ? run.length : 0, rec: { kind: 'missing', field: res.key.label, n: run.length } });

@@ -458,9 +458,37 @@
       const got = new Set(G.filter(g => g.t === t).map(g => g.r)), rest = t.recs.filter(r => !got.has(r));
       if (rest.length && got.size >= 0.5 * t.recs.length) missing.push({ t, rows: rest });
     }
-    //   列ごとの数え切り(結果のお知らせに出す): 値のある行の数・成果物に値が見つかった行の数・載る列とみなしたか
-    const cols = [...byCol].map(([k, v]) => ({ t: v.t, label: v.label, n: v.rs.size, hit: v.hit.size, printed: printed.has(k) }));
-    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
+    // 元の表から列を数える。1字の値や見出しのない列も、照合候補から外したことが分かるようにする。
+    const cols = [], placeholders = [];
+    for (const t of new Set(G.map(g => g.t))) for (let c = 0; c < t.sheet.cols.length; c++) {
+      const label = t.label(c) || `${t.sheet.cols[c]}列`;
+      const gs = G.filter(g => g.t === t && String(g.r.row.cells[c] ?? '').trim());
+      const key = t.sheet.name + ':' + c, v = byCol.get(key), hit = v?.hit.size || 0;
+      if (!gs.length || printed.has(key)) continue;
+      const example = String(gs[0].r.row.cells[c]).trim();
+      let reason = !v ? '候補外' : hit ? '紙面で見つからない行が多い' : '紙面で見つからない';
+      // 見出しに続く値が同じ位置にあり、各行の元の値と合わないときは、列の値を差し込み忘れた可能性がある。
+      // 見出しが確認できない共通の文字は、どの列か分からないので列のお知らせにとどめる。
+      const title = nz(label), hits = [];
+      if (!hit && title && t.fieldCols.includes(c)) for (const g of gs) {
+        const row = [];
+        for (const P of g.pages) for (const h of findAtom(P, { k: title })) {
+          const head = charsOf(P, h), ln = P.slotOf.get(head[0]);
+          if (!ln || P.multi || ln.js[0] !== head[0] || !head.every(j => P.slotOf.get(j) === ln)) continue;
+          const js = ord(P, ln.js.filter(j => !head.includes(j)));
+          const show = txt(P, js).replace(/^[：:＝=]+/, '').trim();
+          if (show) row.push({ P, ln, js, show });
+        }
+        if (row.length === 1) hits.push(row[0]);
+      }
+      if (hits.length === gs.length && hits.length >= 2 && hits.every(x => nz(x.show) === nz(hits[0].show) && sameSlot(x.ln, hits[0].ln))
+        && gs.every(g => nz(g.r.row.cells[c]) !== nz(hits[0].show))) {
+        reason = '全件不一致';
+        placeholders.push({ t, label, example, hits });
+      }
+      cols.push({ t, label, example, n: gs.length, hit, reason, printed: false });
+    }
+    return { tables: T, groups: G, res, printed, cols, tmpl, cmiss, missing, multi, placeholders, lost: T.filter(t => !G.some(g => g.t === t) && t.recs.some(r => [...best.values()].some(x => x.cands.some(c => c.r === r)))) };
   };
   PC.mergeBox = boxOfJs;
 })();
