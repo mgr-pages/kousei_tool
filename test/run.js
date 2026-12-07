@@ -33,7 +33,10 @@ const { chromium } = require('playwright'), path = require('path'), fs = require
   fs.writeFileSync(out.replace(/\.json$/, '') + '.pages.json', JSON.stringify(res.pages));   // 原稿の各ページが成果物のどのページ・範囲に当たったか
   if (res.dbg) fs.writeFileSync(out.replace(/\.json$/, '') + '.debug.json', JSON.stringify({ rules: res.rules, ctx: res.dbg.ctx, pages: res.dbg.pages }, null, 1));
   if (process.env.SHOT) { await p.waitForTimeout(1500); await p.screenshot({ path: process.env.SHOT, fullPage: false }); }   // 切り抜き(画面に入ってから描く)を待つ
-  if (res.estimate != null) console.log(`時間の検証: ${JSON.stringify({ case: path.basename(out, '.json'), estimate: res.estimate, measured: res.seconds })}`);
+  if (res.estimate != null) {
+    const { lower, upper } = typeof res.estimate === 'number' ? { lower: res.estimate, upper: res.estimate } : res.estimate;
+    console.log(`時間の検証: ${JSON.stringify({ case: path.basename(out, '.json'), lower, upper, measured: res.seconds })}`);
+  }
   console.log(`${res.findings.length}件 ${res.seconds.toFixed(1)}秒 (全体 ${((Date.now() - t0) / 1000).toFixed(1)}秒)`, res.warn.join(' '), res.rules.length ? '全体の直し: ' + res.rules.map(r => `${r.frm}→${r.to}(${r.how})`).join(' ') : '', logs.length ? '\nconsole: ' + logs.slice(0, 5).join('\n') : '');
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });
