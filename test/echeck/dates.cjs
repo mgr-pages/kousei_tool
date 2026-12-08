@@ -5,6 +5,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 global.window = global;
+const RealDate = Date;
+global.Date = class extends RealDate {
+  constructor(...args) { super(...(args.length ? args : ['2026-06-01T12:00:00Z'])); }
+};
 global.document = { getElementById: () => ({ textContent: 'meeting' }) };
 const root = process.env.SOURCE_ROOT || path.resolve(__dirname, '../..');
 for (const name of ['util', 'content', 'layout', 'echeck']) {
@@ -23,6 +27,9 @@ const lines = [
   'Friday, February 29',
   'Friday, February 30',
   'April 0',
+  'October 1 (Wed) to October 31 (Fri)',
+  'Year 2028. October 1 (Thu) to October 31 (Tue)',
+  'December 31 (Thu) to January 1 (Fri)',
 ];
 const pages = lines.map((line, q) => {
   const chars = [...line].flatMap((c, x) => c === ' ' ? [] : [{
@@ -43,11 +50,21 @@ for (const [weekdayX, dateY] of [[250, 30], [0, 12]]) {
 const findings = PC.echeck(pages, pages.map(() => new Set()))
   .filter(f => f.kind === 'date').map(({ q, show, want }) => ({ q, show, want }));
 assert.deepEqual(findings, [
+  { q: 0, show: 'Saturday', want: 'Thursday' },
   { q: 2, show: 'Monday', want: 'Saturday' },
   { q: 4, show: 'February 29, 2100', want: '' },
   { q: 6, show: '29 February 2100', want: '' },
+  { q: 7, show: 'Friday, February 29', want: '' },
   { q: 8, show: 'Friday, February 30', want: '' },
   { q: 9, show: 'April 0', want: '' },
-  { q: 11, show: 'Monday', want: 'Saturday' },
+  { q: 10, show: 'Wed', want: 'Thu' },
+  { q: 10, show: 'Fri', want: 'Sat' },
+  { q: 11, show: 'Thu', want: 'Sun' },
+  { q: 12, show: 'Fri', want: 'Thu' },
+  { q: 14, show: 'Monday', want: 'Saturday' },
 ]);
+const onlyDates = ps => PC.echeck(ps, ps.map(() => new Set())).filter(f => f.kind === 'date');
+assert.match(onlyDates([pages[10]])[0].msg, /年の書いていない日付は2026年として計算/);
+assert.match(onlyDates([pages[12]])[0].msg, /翌年の2027年なら記載の曜日と一致/);
+assert.match(onlyDates([pages[10], pages[11]])[0].msg, /^2028年/);
 console.log('OK');

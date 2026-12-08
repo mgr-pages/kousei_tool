@@ -18,14 +18,16 @@ for (const name of ['util', 'content']) {
 }
 
 const { OPS } = pdfjsLib;
-async function boxes(commands) {
+async function boxes(commands, stats) {
   const ops = [['paintFormXObjectBegin', [[1, 0, 0, 1, -3, 8]]], ...commands, ['paintFormXObjectEnd', []]];
   const page = {
     getViewport: () => ({ width: 400, height: 400, convertToViewportPoint: (x, y) => [x, 400 - y] }),
     getOperatorList: async () => ({ fnArray: ops.map(([name]) => OPS[name]), argsArray: ops.map(([, args]) => args) }),
     cleanup() {},
   };
-  return PC.imageBoxes({ getPage: async () => page }, 0);
+  const doc = { getPage: async () => page };
+  if (stats) await PC.imageBoxes(doc, 0);   // 診断を有効にする前に枠を取得した場合も数える。
+  return PC.imageBoxes(doc, 0, stats);
 }
 const individual = (name, transforms) => transforms.flatMap(t => [
   ['save', []], ['transform', t], [name, ['tile']], ['restore', []],
@@ -52,6 +54,12 @@ async function main() {
       assert.equal(actual.length, count, kind);
       assert.deepEqual(actual, expected, kind);
     }
+    const stats = {};
+    assert.deepEqual(await boxes([
+      ...individual('paintImageXObject', transforms.slice(0, 1)),
+      ['paintImageXObjectRepeat', ['tile', 15, 12, positions]],
+    ], stats), [expected[0], ...expected]);
+    assert.deepEqual(stats, { operators: 2, batched: 1, boxes: count + 1 });
     const skewed = transforms.map(([a, , , d, x, y]) => [a, 2, 2, d, x, y]);
     assert.deepEqual(await boxes([['paintImageMaskXObjectRepeat', [{}, 15, 2, 2, 12, positions]]]),
       await boxes(individual('paintImageMaskXObject', skewed)));

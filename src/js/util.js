@@ -59,6 +59,59 @@ PC.calendarDate = (year, month, day) => {
   return date.getUTCMonth() === month - 1 ? date : null;
 };
 
+// 日付や「年」の付いた表記から年を拾う。4桁の商品番号や金額は年に含めない。
+PC.dateYears = text => {
+  const s = text.normalize('NFKC');
+  const years = new Set();
+  for (const m of s.matchAll(/(?<!\d)(\d{4})(?:[ \t]*年(?!度)|[./-]\d{1,2}[./-]\d{1,2}(?!\d))|令和[ \t]*(元|\d{1,2})[ \t]*年(?!度)/g)) {
+    years.add(m[1] ? +m[1] : 2018 + (m[2] === '元' ? 1 : +m[2]));
+  }
+  const month = String.raw`(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?`;
+  const day = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+  const re = new RegExp(String.raw`\b(?:${month}[ \t]*${day}|${day}[ \t]*${month}),?[ \t]*(\d{4})\b|\b(?:in|year)[ \t]+(\d{4})\b|^[ \t]*((?:19|20|21)\d{2})[ \t]*$`, 'gi');
+  for (const m of s.matchAll(re)) years.add(+(m[1] || m[2] || m[3]));
+  return years;
+};
+
+// 同じまとまり、同じページ、文書全体の順で明記年を調べる。候補が複数あれば確定しない。
+PC.dateYearContext = blocks => {
+  const local = blocks.map(b => PC.dateYears(b.t));
+  const byPage = new Map(), all = new Set();
+  blocks.forEach(({ page }, i) => {
+    if (!byPage.has(page)) byPage.set(page, new Set());
+    for (const year of local[i]) { byPage.get(page).add(year); all.add(year); }
+  });
+  return blocks.map(({ page }, i) => {
+    const onPage = byPage.get(page);
+    const candidates = local[i].size ? local[i] : onPage.size ? onPage : all;
+    return candidates.size === 1 ? candidates.values().next().value : null;
+  });
+};
+
+PC.dateRange = (left, right, separator, context) => {
+  if (!left || !/^[ \t]*(?:[〜～~–—-]|to)[ \t]*$/i.test(separator)) return false;
+  const rolls = right.mo < left.mo;
+  if (rolls && left.y === null && right.y === null) left.y = context;
+  if (left.y !== null && right.y === null) right.y = left.y + Number(rolls);
+  if (right.y !== null && left.y === null) left.y = right.y - Number(rolls);
+  return rolls;
+};
+
+// 曜日がない日付は、年が決まらなければ年月に依存しない範囲で検証する。
+PC.checkCalendar = (year, month, day, weekday, rolls) => {
+  const assumed = year === null && weekday >= 0;
+  const y = assumed ? new Date().getFullYear() : year;
+  const date = PC.calendarDate(y, month, day);
+  const actual = date?.getUTCDay();
+  const next = assumed && actual !== weekday && PC.calendarDate(y + 1, month, day)?.getUTCDay() === weekday;
+  return {
+    y, date, actual,
+    prefix: assumed ? `（年の書いていない日付は${y}年として計算）` : '',
+    suffix: next ? `（翌年の${y + 1}年なら記載の曜日と一致します。年またぎの可能性を確認してください）`
+      : assumed && rolls ? '（年をまたぐ範囲の可能性があるため、年を確認してください）' : '',
+  };
+};
+
 PC.median = a => {
   if (!a.length) return NaN;
   const s = [...a].sort((x, y) => x - y), m = s.length >> 1;

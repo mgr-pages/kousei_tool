@@ -84,6 +84,15 @@
       if (!js.length) return;
       out.push({ q: P[n].q, box: PC.union(js.map(j => P[n].B.chars[j].box)), kind, level, show: s.substr(i, len), want, msg, ctx: [s.slice(Math.max(0, i - 12), i).replace(/^.*\n/s, ''), s.slice(i + len, i + len + 12).replace(/\n.*$/s, '')] });
     };
+    const blocks = views.flatMap(({ s }, n) => {
+      let start = 0;
+      return s.split('\n').map(t => {
+        const block = { n, page: n, start, t };
+        start += t.length + 1;
+        return block;
+      });
+    });
+    const context = PC.dateYearContext(blocks);
     const suggestions = new Map();
     views.forEach(({ s }, n) => {
       // 辞書にない語(つづりの誤り?)。ハイフンでつないだ語は分けて調べる。2字以下・大文字だけの5字以下(略語)・途中に大文字がある語(商品名)・数字に続く語(品番)、
@@ -122,34 +131,40 @@
         const art = an ? 'a' : 'an', Art = /^A/.test(m[1]) ? art[0].toUpperCase() + art.slice(1) : art;   // 文の始めは大文字のまま
         if (an !== v) push(n, m.index, m[0].length, 'article', 'check', Art + ' ' + w, `「${w}」の前の冠詞は「${an ? 'a' : 'an'}」ではないか確認してください`);
       }
-      // 日付と曜日(「Monday, October 26, 2027」「Oct. 26 (Mon)」「Monday 26 October」)・存在しない日付
-      const RES = [[new RegExp(`\\b${WD},?[ \\t]+${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
+    });
+    // 日付と曜日(「Monday, October 26, 2027」「Oct. 26 (Mon)」「Monday 26 October」)・存在しない日付
+    const RES = [[new RegExp(`\\b${WD},?[ \\t]+${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
         [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}[ \\t]*[,(（]?[ \\t]*${WD}[ \\t]*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
         [new RegExp(`\\b${WD},?[ \\t]+${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
-      const invalidDate = (m, mo, d) => push(n, m.index, m[0].length, 'date', 'need', '',
-        `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`);
-      const seen = [], inSeen = i => seen.some(([a, b]) => a <= i && i < b);
-      for (const [re, get] of RES) for (const m of s.matchAll(re)) {
-        if (inSeen(m.index)) continue; seen.push([m.index, m.index + m[0].length]);
-        const g = get(m), mo = moOf(g.mo), d = +g.d, wd = wdOf(g.w);
-        if (mo < 0 || wd < 0) continue;
-        const y = g.y === undefined ? null : +g.y;
-        const date = PC.calendarDate(y, mo + 1, d);
-        if (!date) { invalidDate(m, mo, d); continue; }
-        if (!g.y || date.getUTCDay() === wd) continue;
-        const real = date.getUTCDay();
-        push(n, m.index + g.wi, g.w.length, 'date', 'need', styleWd(g.w, real), `${y}年${mo + 1}月${d}日は${JWD[real]}曜日（${WDS[real]}）です`);
+    const dates = [
+      [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => ({ mo: m[1], d: m[2], y: m[3] })],
+      [new RegExp(`\\b${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => ({ mo: m[2], d: m[1], y: m[3] })],
+    ];
+    blocks.forEach(({ n, start, t }, block) => {
+      const entries = [];
+      for (const [re, get] of [...RES, ...dates]) for (const m of t.matchAll(re)) {
+        if (entries.some(e => m.index < e.end && e.m.index < m.index + m[0].length)) continue;
+        const g = get(m);
+        entries.push({ ...g, m, end: m.index + m[0].trimEnd().length, mo: moOf(g.mo) + 1,
+          d: +g.d, y: g.y === undefined ? null : +g.y });
       }
-      // 曜日のない日付にも、明記された年があれば同じ暦を使う。
-      const dates = [
-        [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => [m[1], m[2], m[3]]],
-        [new RegExp(`\\b${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => [m[2], m[1], m[3]]],
-      ];
-      for (const [re, get] of dates) for (const m of s.matchAll(re)) {
-        if (seen.some(([a, b]) => m.index < b && a < m.index + m[0].length)) continue;
-        const [month, day, year] = get(m), mo = moOf(month), d = +day;
-        const date = PC.calendarDate(year === undefined ? null : +year, mo + 1, d);
-        if (!date) invalidDate(m, mo, d);
+      entries.sort((a, b) => a.m.index - b.m.index);
+      entries.forEach((entry, i) => {
+        const prev = entries[i - 1];
+        entry.rolls = PC.dateRange(prev, entry, prev && t.slice(prev.end, entry.m.index), context[block]);
+      });
+      for (const { m, mo, d, w, wi, y, rolls } of entries) {
+        const wd = w ? wdOf(w) : -1;
+        const check = PC.checkCalendar(y ?? context[block], mo, d, wd, rolls);
+        const { prefix, suffix, actual } = check;
+        const i = start + m.index;
+        if (!check.date) {
+          push(n, i, m[0].length, 'date', 'need', '',
+            `${prefix}${MONS[mo - 1]} ${d}（${mo}月${d}日）という日付はありません${suffix}`);
+        } else if (wd >= 0 && actual !== wd) {
+          push(n, i + wi, w.length, 'date', 'need', styleWd(w, actual),
+            `${prefix}${check.y}年${mo}月${d}日は${JWD[actual]}曜日（${WDS[actual]}）です${suffix}`);
+        }
       }
     });
     return out;

@@ -331,15 +331,24 @@
 
   // ---- ページに置かれた画像の範囲(pt): 描画命令をたどり、画像が描かれる単位正方形を写す ----
   const imageBoxes = new WeakMap();
-  PC.imageBoxes = async (doc, pno) => {
+  PC.imageBoxes = async (doc, pno, stats) => {
     const page = await doc.getPage(pno + 1);
-    if (!imageBoxes.has(page)) imageBoxes.set(page, readImageBoxes(page));
-    return imageBoxes.get(page);
+    let cached = imageBoxes.get(page);
+    if (!cached || (stats && !cached.stats)) {
+      const data = stats ? { operators: 0, batched: 0 } : null;
+      cached = { stats: data, boxes: readImageBoxes(page, data) };
+      imageBoxes.set(page, cached);
+    }
+    const boxes = await cached.boxes;
+    if (stats) Object.assign(stats, cached.stats, { boxes: boxes.length });
+    return boxes;
   };
-  async function readImageBoxes(page) {
+  async function readImageBoxes(page, stats) {
     const vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
     const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
     const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject, O.paintSolidColorImageMask].filter(x => x !== undefined));
+    const grouped = stats && new Set([O.paintImageXObjectRepeat, O.paintImageMaskXObjectRepeat,
+      O.paintInlineImageXObjectGroup, O.paintImageMaskXObjectGroup].filter(x => x !== undefined));
     const out = [], stack = [];
     let m = [1, 0, 0, 1, 0, 0];
     const add = ([a, b, c, d, e, f]) => {
@@ -360,6 +369,8 @@
     };
     for (let k = 0; k < ol.fnArray.length; k++) {
       const fn = ol.fnArray[k], args = ol.argsArray[k];
+      if (stats && grouped.has(fn)) { stats.batched++; stats.operators++; }
+      else if (stats && IMG.has(fn)) stats.operators++;
       if (fn === O.save) stack.push(m);
       else if (fn === O.restore) m = stack.pop() || [1, 0, 0, 1, 0, 0];
       else if (fn === O.transform) m = mul(m, args);

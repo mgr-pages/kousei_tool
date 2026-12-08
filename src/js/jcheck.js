@@ -105,46 +105,47 @@
   }
 
   // ---- 日付と曜日 ----
-  // 年・月の省略は、範囲記号で直接つながる前の日付から補う。
+  // 月の省略は、範囲記号で直接つながる前の日付から補う。
   function dates(pages) {
     const out = [];
     const W = '[(]([日月火水木金土])(?:曜日?)?(?:[・･/][祝休]日?)?[)]';
     const re = new RegExp(`(?<!\\d)(?:(\\d{4})年|令和(\\d{1,2}|元)年)?\\s*(?:(\\d{1,2})月)?(\\d{1,2})日(?:\\s*${W})?|(?<![\\d./])(?:(\\d{4})[./])?(\\d{1,2})[./](\\d{1,2})\\s*${W}`, 'g');
-    for (const pg of pages) {
-      const t = nfkc(pg.s);
+    const blocks = pages.flatMap(pg => {
+      let start = 0;
+      return nfkc(pg.s).split('\u0000').map(t => {
+        const block = { pg, page: pg.q, start, t };
+        start += t.length + 1;
+        return block;
+      });
+    });
+    const context = PC.dateYearContext(blocks);
+    blocks.forEach(({ pg, start, t }, block) => {
+      const entries = [];
       let prev = null;
       for (const m of t.matchAll(re)) {
-        let y, mo, d, w;
-        if (m[4]) {
-          y = m[1] ? +m[1] : m[2] ? 2018 + (m[2] === '元' ? 1 : +m[2]) : null;
-          mo = m[3] ? +m[3] : null;
-          d = +m[4];
-          w = m[5];
-        } else {
-          y = m[6] ? +m[6] : null;
-          mo = +m[7];
-          d = +m[8];
-          w = m[9];
-        }
-        if (prev && /^\s*[〜～~–—-]\s*$/.test(t.slice(prev.end, m.index))) {
-          mo ??= prev.mo;
-          // 月が戻る範囲では翌年と読めるが、右側の年が省かれている場合は確定しない。
-          if (mo >= prev.mo) y ??= prev.y;
-        }
-        prev = mo === null ? null : { y, mo, end: m.index + m[0].length };
-        if (mo === null) continue;
-        const dt = PC.calendarDate(y, mo, d);
-        if (!dt) {
+        const y = m[1] || m[6] ? +(m[1] || m[6]) : m[2] ? 2018 + (m[2] === '元' ? 1 : +m[2]) : null;
+        const entry = { m, y, mo: m[3] || m[7] ? +(m[3] || m[7]) : null, d: +(m[4] || m[8]), w: m[5] || m[9] };
+        const separator = prev ? t.slice(prev.m.index + prev.m[0].length, m.index) : '';
+        if (entry.mo === null && /^[ \t]*[〜～~–—-][ \t]*$/.test(separator)) entry.mo = prev.mo;
+        entry.rolls = entry.mo !== null && PC.dateRange(prev, entry, separator, context[block]);
+        prev = entry.mo === null ? null : entry;
+        if (prev) entries.push(entry);
+      }
+      for (const { m, y, mo, d, w, rolls } of entries) {
+        const check = PC.checkCalendar(y ?? context[block], mo, d, WD.indexOf(w), rolls);
+        const { prefix, suffix } = check;
+        const i = start + m.index;
+        if (!check.date) {
           const invalid = mo < 1 || mo > 12 ? `${mo}月という月はありません` : `${mo}月${d}日という日付はありません`;
-          out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: invalid });
+          out.push({ pg, i, n: m[0].length, kind: 'date', level: 'need', want: '', msg: prefix + invalid + suffix });
           continue;
         }
-        const real = WD[dt.getUTCDay()];
-        if (!w || y === null || real === w) continue;
-        const wi = m.index + m[0].lastIndexOf(w);
-        out.push({ pg, i: wi, n: 1, kind: 'date', level: 'need', want: real, msg: `${y}年${mo}月${d}日は${real}曜日です` });
+        const real = WD[check.actual];
+        if (!w || real === w) continue;
+        const wi = i + m[0].lastIndexOf(w);
+        out.push({ pg, i: wi, n: 1, kind: 'date', level: 'need', want: real, msg: `${prefix}${check.y}年${mo}月${d}日は${real}曜日です${suffix}` });
       }
-    }
+    });
     return out;
   }
 
