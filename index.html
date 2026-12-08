@@ -6671,13 +6671,20 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // ---- 原稿のPDFのページが、成果物と同じデータから書き出したものか(紙のスキャンでないか)を、描画を比べて測る ----
   //   注釈を消した原稿のページと成果物のページを、同じ解像度(50dpi)でそのまま描いて重ね、インクのある画素(どちらかが白でない)の
   //   半分以上が同じ色(差 8 以内)なら、同じデータから書き出したもの。紙のスキャンは、位置・にじみ・紙の色がそろわないので、ほとんど
-  //   一致しない(テストの紙のスキャン9ページで 0.3〜3%。同じデータから書き出したPDFは 82〜100%)。ページの大きさが違えば測らない(false)
+  //   一致しない(テストの紙のスキャン9ページで 0.3〜3%。同じデータから書き出したPDFは 82〜100%)。
   //   (これまでは「文字データがあるか」「ページを覆う画像があるか」で決めていたため、ページ全体が1枚の画像のPDFは、成果物と
   //   描画がまったく同じでも紙のスキャンとして扱い、描き方の違い(300dpi で描いて縮めたもの と 200dpi の描画)を違いとしていた)
   async function sameSource(doc, i, newDoc, q) {
     const D = 50, A = await PC.renderPage(doc, i, D, false), B = await PC.renderPage(newDoc, q, D, false);
-    if (A.w !== B.w || A.h !== B.h) return false;
-    const a = A.d, b = B.d;
+    const w = Math.max(A.w, B.w), h = Math.max(A.h, B.h);
+    const withMargin = img => {
+      if (img.w === w && img.h === h) return img.d;
+      // 描画の原点は保ち、ページの外を白として比べる。片側の余白に追加された絵も数える。
+      const d = new Uint8ClampedArray(w * h * 4).fill(255);
+      for (let y = 0; y < img.h; y++) d.set(img.d.subarray(y * img.w * 4, (y + 1) * img.w * 4), y * w * 4);
+      return d;
+    };
+    const a = withMargin(A), b = withMargin(B);
     let ink = 0, same = 0;
     for (let j = 0; j < a.length; j += 4) {
       if (a[j] >= 245 && a[j + 1] >= 245 && a[j + 2] >= 245 && b[j] >= 245 && b[j + 1] >= 245 && b[j + 2] >= 245) continue;
