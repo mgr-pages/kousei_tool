@@ -31,6 +31,29 @@
     }
     return -1;
   }
+  const pdfSpace = b => b === 0 || b === 9 || b === 10 || b === 12 || b === 13 || b === 32;
+  const digit = b => b >= 48 && b <= 57;
+  function precedingObject(u, from) {
+    // ページ辞書の長さに上限を置かず、オブジェクトの境界までバイト列をさかのぼる。
+    for (let i = u.lastIndexOf(111, from - 3); i >= 0; i = i ? u.lastIndexOf(111, i - 1) : -1) {
+      if (u[i + 1] !== 98 || u[i + 2] !== 106) continue;   // obj
+      if (u[i - 3] === 101 && u[i - 2] === 110 && u[i - 1] === 100) return null;   // endobj
+      if (!pdfSpace(u[i - 1])) continue;
+      let j = i - 1;
+      while (pdfSpace(u[j])) j--;
+      const genEnd = j + 1;
+      while (digit(u[j])) j--;
+      const genStart = j + 1;
+      if (genStart === genEnd || !pdfSpace(u[j])) continue;
+      while (pdfSpace(u[j])) j--;
+      const numEnd = j + 1;
+      while (digit(u[j])) j--;
+      const numStart = j + 1;
+      if (numStart === numEnd || (j >= 0 && !pdfSpace(u[j]))) continue;
+      return [numStart, latin1(u.subarray(numStart, numEnd)) + ' ' + latin1(u.subarray(genStart, genEnd))];
+    }
+    return null;
+  }
   const BOX_VALUE = /^(?:\[\s*([-+\d.\s]+)\]|(\d+)\s+(\d+)\s+R\b)/;
   function boxValue(t) {
     const m = BOX_VALUE.exec(t.trim());
@@ -53,9 +76,8 @@
     for (const name of ['/TrimBox', '/BleedBox']) {
       const pat = bytesOf(name);
       for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
-        const w0 = Math.max(0, i - 4096), w = latin1(u.subarray(w0, i)); let h = null;
-        for (const x of w.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)) h = x;
-        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, h[1] + ' ' + h[2]);
+        const h = i >= 3 && precedingObject(u, i);
+        if (h) heads.set(...h);
       }
     }
     for (const [p, num] of heads) { const e = findBytes(u, bytesOf('endobj'), p); readBoxes(latin1(u.subarray(p, e < 0 ? Math.min(u.length, p + 4096) : e)), num, out); }

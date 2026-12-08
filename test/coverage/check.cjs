@@ -11,11 +11,11 @@ const modules = process.env.NODE_MODULES || path.join(repo, 'node_modules');
 const { DOMMatrix, ImageData, Path2D } = require(path.join(modules, '@napi-rs/canvas'));
 Object.assign(global, { DOMMatrix, ImageData, Path2D, window: global, document: { getElementById: () => ({}) }, Tesseract: {} });
 
-function pdf(trim) {
+function pdf(trim, pad = 0) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100]' + (trim ? ' /TrimBox ' + trim : '') + ' >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100]' + (pad ? ' /SyntheticLabel (' + 'x'.repeat(pad) + ')' : '') + (trim ? ' /TrimBox ' + trim : '') + ' >>',
     '[10 10 190 90]',
   ];
   let buf = '%PDF-1.5\n';
@@ -33,9 +33,9 @@ async function main() {
   }
   const outcomes = {};
   for (const [name, trim] of Object.entries({
-    direct: '[10 10 190 90]', indirect: '4 0 R', unspecified: '', invalid: '9 0 R',
+    direct: '[10 10 190 90]', indirect: '4 0 R', longDictionary: '4 0 R', unspecified: '', invalid: '9 0 R',
   })) {
-    const doc = await PC.openPdf(pdf(trim));
+    const doc = await PC.openPdf(pdf(trim, name === 'longDictionary' ? 5000 : 0));
     try {
       const page = await PC.pageText(doc, 0);
       outcomes[name] = { trim: page.trim, unreadable: page.trimUnreadable };
@@ -62,6 +62,7 @@ async function main() {
   }, {
     direct: { trim: [10, 10, 190, 90], unreadable: false },
     indirect: { trim: [10, 10, 190, 90], unreadable: false },
+    longDictionary: { trim: [10, 10, 190, 90], unreadable: false },
     unspecified: { trim: null, unreadable: false },
     invalid: { trim: null, unreadable: true },
     cappedAdded: 0,
