@@ -1240,7 +1240,7 @@
       if ('fills' in f || g.fill) g.fills = Array.isArray(f.fills) ? f.fills.slice(0, 3).map(x => ({ o: rgb(x && x.o), n: rgb(x && x.n) })) : g.fill ? [g.fill] : [];
       for (const k of ['merge', 'rec']) if (f[k]) g[k] = typeof f[k] === 'object' ? { ...f[k], kind: str(f[k].kind), fields: Array.isArray(f[k].fields) ? f[k].fields.map(str) : [] } : null;
       delete g.parts; delete g.kinds;
-      if (deep && Array.isArray(f.parts)) g.parts = f.parts.slice(0, 300).map((p, k) => clean(p, k, false));
+      if (deep && Array.isArray(f.parts)) g.parts = f.parts.map((p, k) => clean(p, k, false));
       if (deep && Array.isArray(f.kinds)) g.kinds = f.kinds.map(str).filter(k => ['add', 'look', 'move', 'shape', 'J'].includes(k));
       if ('level' in f) g.level = f.level === 'need' ? 'need' : 'look';
       for (const k of ['fromOld', 'para']) if (k in f) g[k] = k === 'para' ? num(f[k]) : str(f[k]);
