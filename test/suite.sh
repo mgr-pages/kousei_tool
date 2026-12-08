@@ -217,7 +217,7 @@ regressions=(
   test/annotvar/image-operators.cjs test/coverage/check.cjs
   test/mergevar/occurrences.cjs test/textvar/lines.cjs
   test/echeck/dates.cjs test/jcheck/dates.cjs test/jcheck/trim-slug.cjs
-  test/result/parts.cjs
+  test/result/parts.cjs test/result/frames.cjs
 )
 stage_b_ok=0
 for script in "${regressions[@]}"; do

@@ -829,10 +829,10 @@
   $('flipBtn').onclick = () => setFlip(!S.flip);
   const save = () => { try { localStorage.setItem(S.key, JSON.stringify(S.verdict)); } catch (e) { /* 保存できない環境でも動作は続ける */ } };
 
-  // 枠: 違う字が分かっていればその位置だけ(最大4か所)、なければ変わった範囲
+  // 枠: 違う字が分かっていればその位置、なければ変わった範囲
   const marks = (f, side) => {
-    if (side === 'L') return f.onNew ? [] : (f.pboxes && f.pboxes.length && !f.same ? f.pboxes.slice(0, MAXG) : [f.box]);
-    return f.pnboxes && f.pnboxes.length && !f.same ? f.pnboxes.slice(0, f.fromOld === 'look' || f.fromOld === 'move' ? 60 : MAXG) : f.nbox ? [f.nbox] : [];   // 見た目の違いは、まとめた所ごとの枠をすべて描く
+    if (side === 'L') return f.onNew ? [] : (f.pboxes && f.pboxes.length && !f.same ? f.pboxes : [f.box]);
+    return f.pnboxes && f.pnboxes.length && !f.same ? f.pnboxes : f.nbox ? [f.nbox] : [];   // 見た目の違いは、まとめた所ごとの枠をすべて描く
   };
   // 切り抜きの範囲: 違う字のまわりに、字の大きさに合わせた余白を付ける(小さい字は大きく写るように、狭めに切る)
   function cropBox(f, side) { const bs = marks(f, side); return cropOf(bs.length ? bs : [side === 'R' && f.nbox ? f.nbox : f.box]); }
