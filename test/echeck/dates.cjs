@@ -1,0 +1,42 @@
+// PDFから得た文字データと同じ形式で、年の明記された日付と年のない日付を比べる。
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+global.window = global;
+global.document = { getElementById: () => ({ textContent: 'meeting' }) };
+const root = process.env.SOURCE_ROOT || path.resolve(__dirname, '../..');
+for (const name of ['util', 'content', 'layout', 'echeck']) {
+  const file = path.join(root, 'src/js', name + '.js');
+  vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
+}
+
+const lines = [
+  'Meeting: Saturday, January 1',
+  'Archive 2024 2024 2024',
+  'Meeting: Monday, January 1, 2028',
+  'Meeting: Saturday, January 1, 2028',
+  'February 29, 2100',
+  'February 29, 2000',
+  '29 February 2100',
+  'Friday, February 29',
+  'Friday, February 30',
+  'April 0',
+];
+const pages = lines.map((line, q) => {
+  const chars = [...line].flatMap((c, x) => c === ' ' ? [] : [{
+    c, k: c, it: 0, sp: line[x - 1] === ' ', box: [x * 6, 0, (x + 1) * 6, 10],
+  }]);
+  return { q, B: { chars, items: [{ s: line, box: [0, 0, line.length * 6, 10], bl: 10, size: 10 }] } };
+});
+const findings = PC.echeck(pages, pages.map(() => new Set()))
+  .filter(f => f.kind === 'date').map(({ q, show, want }) => ({ q, show, want }));
+assert.deepEqual(findings, [
+  { q: 2, show: 'Monday', want: 'Saturday' },
+  { q: 4, show: 'February 29, 2100', want: '' },
+  { q: 6, show: '29 February 2100', want: '' },
+  { q: 8, show: 'Friday, February 30', want: '' },
+  { q: 9, show: 'April 0', want: '' },
+]);
+console.log('OK');

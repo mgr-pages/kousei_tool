@@ -58,7 +58,7 @@
   const MONS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const WD = '(Sunday|Sun|Monday|Mon|Tuesday|Tues|Tue|Wednesday|Wed|Thursday|Thurs|Thur|Thu|Friday|Fri|Saturday|Sat)\\.?';
   const MO = '(January|Jan|February|Feb|March|Mar|April|Apr|May|June|Jun|July|Jul|August|Aug|September|Sept|Sep|October|Oct|November|Nov|December|Dec)\\.?';
-  const DAY = '(\\d{1,2})(?:st|nd|rd|th)?', YEAR = '(?:,?\\s+(\\d{4}))?';
+  const DAY = '(\\d{1,2})(?:st|nd|rd|th)?', YEAR = '(?:,?[ \\t]+(\\d{4}))?';
   const wdOf = w => WDS.findIndex(x => x.toLowerCase().startsWith(w.toLowerCase().slice(0, 3))), moOf = m => MONS.findIndex(x => x.toLowerCase().startsWith(m.toLowerCase().slice(0, 3)));
   //   書いた形にそろえた曜日(「Mon」→「Tue」、「Monday」→「Tuesday」)
   const styleWd = (w, k) => { const f = WDS[k]; return w.length <= 4 ? (w.length === 4 && /^Tu|^Th/.test(f) ? f.slice(0, 4) : f.slice(0, 3)) : f; };
@@ -84,10 +84,6 @@
       out.push({ q: P[n].q, box: PC.union(js.map(j => P[n].B.chars[j].box)), kind, level, show: s.substr(i, len), want, msg, ctx: [s.slice(Math.max(0, i - 12), i).replace(/^.*\n/s, ''), s.slice(i + len, i + len + 12).replace(/\n.*$/s, '')] });
     };
     const suggestions = new Map();
-    // 年(年の書いていない英語の日付は、成果物にいちばん多く出てくる年で計算する)
-    const years = new Map(); views.forEach(v => { for (const m of v.s.matchAll(/(?<!\d)(19|20)\d{2}(?!\d)/g)) years.set(+m[0], (years.get(+m[0]) || 0) + 1); });
-    const yDoc = [...years].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0], now = new Date().getFullYear();
-
     views.forEach(({ s }, n) => {
       // 辞書にない語(つづりの誤り?)。ハイフンでつないだ語は分けて調べる。2字以下・大文字だけの5字以下(略語)・途中に大文字がある語(商品名)・数字に続く語(品番)、
       //   カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
@@ -129,24 +125,36 @@
       const RES = [[new RegExp(`\\b${WD},?\\s+${MO}\\s+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
         [new RegExp(`\\b${MO}\\s+${DAY}${YEAR}\\s*[,(（]?\\s*${WD}\\s*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
         [new RegExp(`\\b${WD},?\\s+${DAY}\\s+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
+      // 年が不明でも、うるう年に存在しない月日は誤りと判定できる。
+      const calendarDate = (year, month, day) => {
+        const y = year === undefined ? 2000 : +year;
+        const date = new Date(0);
+        date.setUTCFullYear(y, month, day);
+        return [date, y];
+      };
+      const invalidDate = (m, mo, d) => push(n, m.index, m[0].length, 'date', 'need', '',
+        `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`);
       const seen = [], inSeen = i => seen.some(([a, b]) => a <= i && i < b);
       for (const [re, get] of RES) for (const m of s.matchAll(re)) {
         if (inSeen(m.index)) continue; seen.push([m.index, m.index + m[0].length]);
         const g = get(m), mo = moOf(g.mo), d = +g.d, wd = wdOf(g.w);
         if (mo < 0 || wd < 0) continue;
-        const ys = g.y ? [+g.y] : yDoc ? [yDoc[0]] : [now, now + 1];
-        const dt = y => new Date(Date.UTC(y, mo, d));
-        if (dt(ys[0]).getUTCMonth() !== mo) { push(n, m.index, m[0].length, 'date', 'need', '', `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`); continue; }
-        if (ys.some(y => dt(y).getUTCDay() === wd)) continue;
-        const y = ys[0], real = dt(y).getUTCDay();
-        push(n, m.index + g.wi, g.w.length, 'date', 'need', styleWd(g.w, real), `${g.y ? '' : `（年の書いていない日付は${y}年として計算）`}${y}年${mo + 1}月${d}日は${JWD[real]}曜日（${WDS[real]}）です`);
+        const [date, y] = calendarDate(g.y, mo, d);
+        if (date.getUTCMonth() !== mo) { invalidDate(m, mo, d); continue; }
+        if (!g.y || date.getUTCDay() === wd) continue;
+        const real = date.getUTCDay();
+        push(n, m.index + g.wi, g.w.length, 'date', 'need', styleWd(g.w, real), `${y}年${mo + 1}月${d}日は${JWD[real]}曜日（${WDS[real]}）です`);
       }
-      // 曜日のない存在しない日付(「February 30」「30 February」)
-      for (const m of s.matchAll(new RegExp(`\\b${MO}\\s+${DAY}\\b(?!\\s*[,(（]?\\s*${WD})|\\b${DAY}\\s+${MO}`, 'gi'))) {
-        const mo = moOf(m[1] || m[4]), d = +(m[2] || m[3]);
-        if (mo < 0 || !d || inSeen(m.index)) continue;
-        // 年がないので、うるう年として2月29日を認める
-        if (new Date(Date.UTC(2024, mo, d)).getUTCMonth() !== mo) push(n, m.index, m[0].length, 'date', 'need', '', `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`);
+      // 曜日のない日付にも、明記された年があれば同じ暦を使う。
+      const dates = [
+        [new RegExp(`\\b${MO}\\s+${DAY}${YEAR}\\b`, 'gi'), m => [m[1], m[2], m[3]]],
+        [new RegExp(`\\b${DAY}\\s+${MO}${YEAR}\\b`, 'gi'), m => [m[2], m[1], m[3]]],
+      ];
+      for (const [re, get] of dates) for (const m of s.matchAll(re)) {
+        if (seen.some(([a, b]) => m.index < b && a < m.index + m[0].length)) continue;
+        const [month, day, year] = get(m), mo = moOf(month), d = +day;
+        const [date] = calendarDate(year, mo, d);
+        if (date.getUTCMonth() !== mo) invalidDate(m, mo, d);
       }
     });
     return out;
