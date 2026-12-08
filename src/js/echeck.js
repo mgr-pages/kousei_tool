@@ -125,13 +125,6 @@
       const RES = [[new RegExp(`\\b${WD},?\\s+${MO}\\s+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
         [new RegExp(`\\b${MO}\\s+${DAY}${YEAR}\\s*[,(（]?\\s*${WD}\\s*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
         [new RegExp(`\\b${WD},?\\s+${DAY}\\s+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
-      // 年が不明でも、うるう年に存在しない月日は誤りと判定できる。
-      const calendarDate = (year, month, day) => {
-        const y = year === undefined ? 2000 : +year;
-        const date = new Date(0);
-        date.setUTCFullYear(y, month, day);
-        return [date, y];
-      };
       const invalidDate = (m, mo, d) => push(n, m.index, m[0].length, 'date', 'need', '',
         `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`);
       const seen = [], inSeen = i => seen.some(([a, b]) => a <= i && i < b);
@@ -139,8 +132,9 @@
         if (inSeen(m.index)) continue; seen.push([m.index, m.index + m[0].length]);
         const g = get(m), mo = moOf(g.mo), d = +g.d, wd = wdOf(g.w);
         if (mo < 0 || wd < 0) continue;
-        const [date, y] = calendarDate(g.y, mo, d);
-        if (date.getUTCMonth() !== mo) { invalidDate(m, mo, d); continue; }
+        const y = g.y === undefined ? null : +g.y;
+        const date = PC.calendarDate(y, mo + 1, d);
+        if (!date) { invalidDate(m, mo, d); continue; }
         if (!g.y || date.getUTCDay() === wd) continue;
         const real = date.getUTCDay();
         push(n, m.index + g.wi, g.w.length, 'date', 'need', styleWd(g.w, real), `${y}年${mo + 1}月${d}日は${JWD[real]}曜日（${WDS[real]}）です`);
@@ -153,8 +147,8 @@
       for (const [re, get] of dates) for (const m of s.matchAll(re)) {
         if (seen.some(([a, b]) => m.index < b && a < m.index + m[0].length)) continue;
         const [month, day, year] = get(m), mo = moOf(month), d = +day;
-        const [date] = calendarDate(year, mo, d);
-        if (date.getUTCMonth() !== mo) invalidDate(m, mo, d);
+        const date = PC.calendarDate(year === undefined ? null : +year, mo + 1, d);
+        if (!date) invalidDate(m, mo, d);
       }
     });
     return out;

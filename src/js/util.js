@@ -51,6 +51,14 @@ PC.prng = seed => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
+// 年の指定がなければ、うるう年でも存在しない月日だけを無効とする。
+PC.calendarDate = (year, month, day) => {
+  if (month < 1 || month > 12) return null;
+  const date = new Date(0);
+  date.setUTCFullYear(year ?? 2000, month - 1, day);
+  return date.getUTCMonth() === month - 1 ? date : null;
+};
+
 PC.median = a => {
   if (!a.length) return NaN;
   const s = [...a].sort((x, y) => x - y), m = s.length >> 1;
