@@ -212,15 +212,22 @@ python3 test/timeest/check.py "$OUT"
 time_status=$?
 
 # 段階Bの回帰試験は全件実行し、失敗した試験の名前を表示する。
+regressions=(
+  test/annotvar/boundaries.cjs test/annotvar/scale.cjs
+  test/annotvar/image-operators.cjs test/coverage/check.cjs
+  test/mergevar/occurrences.cjs test/textvar/lines.cjs
+  test/echeck/dates.cjs test/jcheck/dates.cjs test/jcheck/trim-slug.cjs
+  test/result/parts.cjs
+)
 stage_b_ok=0
-for script in test/annotvar/boundaries.cjs test/annotvar/scale.cjs test/coverage/check.cjs test/mergevar/occurrences.cjs test/textvar/lines.cjs; do
+for script in "${regressions[@]}"; do
   if output=$(node "$script" 2>&1); then
     stage_b_ok=$((stage_b_ok + 1))
   else
     printf '%s\n%s\n' "$script" "$output" >&2
   fi
 done
-printf '段階Bの試験: %s/5 OK\n' "$stage_b_ok"
-if [ "$stage_b_ok" -ne 5 ]; then exit 1; fi
+printf '回帰試験: %s/%s OK\n' "$stage_b_ok" "${#regressions[@]}"
+if [ "$stage_b_ok" -ne "${#regressions[@]}" ]; then exit 1; fi
 if [ "$annot_status" -ne 0 ]; then exit "$annot_status"; fi
 exit "$time_status"

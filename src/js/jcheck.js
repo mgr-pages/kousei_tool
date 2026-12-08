@@ -35,7 +35,7 @@
 
   // ---- ページの端の切れ端 ----
   //   ページの外枠をまたぐ文字(ページの端で切れている)、仕上がりの外(断裁で落ちる所)にある文字、仕上がり線をまたぐ文字(断裁で切れる)を挙げる
-  //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字か、ほかのページの同じ高さに同じ形の文字があるもの)は除く
+  //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字や同じ行に並ぶ字)は除く
   //   切れ端と仕上がりの外の文字は、ほかのチェック(かっこの対応など)では読まない
   const inside = (b, r, m) => b[0] >= r[0] - m && b[1] >= r[1] - m && b[2] <= r[2] + m && b[3] <= r[3] + m;
   const apart = (b, r) => PC.outsideTrim(r, b);
@@ -51,14 +51,13 @@
       if (apart(b, B.trim)) return 'out';
       return inside(b, B.trim, m) ? null : 'trim';
     }));
-    const key = it => it.s.replace(/\s/g, '').replace(/\d+/g, '9'), cy = b => (b[1] + b[3]) / 2;
+    const cy = b => (b[1] + b[3]) / 2;
     //   決まった形の印刷用の情報と同じ行に並ぶ字(「ファイル名.indd   3   日付   時刻」のページ番号など)も、印刷用の情報とする
     const fixed = pages.map(({ B }, n) => B.items.map((it, k) => cls[n][k] === 'out' && SLUG.test(it.s)));
     const sameLine = (a, b) => { const h = Math.max(a[3] - a[1], b[3] - b[1], 1); return Math.abs(cy(a) - cy(b)) < 0.5 * h && PC.gap(a, b) < 8 * h; };
     const slug = (n, k) => {
-      const it = pages[n].B.items[k];
-      if (fixed[n][k] || pages[n].B.items.some((o, j) => fixed[n][j] && sameLine(o.box, it.box))) return true;
-      return pages.some(({ B }, m) => m !== n && B.items.some((o, j) => cls[m][j] === 'out' && key(o) === key(it) && Math.abs(cy(o.box) - cy(it.box)) < 3));
+      const { items } = pages[n].B;
+      return fixed[n][k] || items.some((o, j) => fixed[n][j] && sameLine(o.box, items[k].box));
     };
     const found = [], skip = pages.map(() => new Set());
     pages.forEach(({ q, B }, n) => {
