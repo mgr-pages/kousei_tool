@@ -3749,6 +3749,7 @@
     //   (辞書は、使い終わったら手放す(約130MB)。照合のたびに読み込み直す(1秒ほど))
     G.at('check', '成果物だけで文字・表記を確認しています', C.checkBase / (C.checkBase + C.check * nNew)); await PC.tick();
     if (!TK) warn.push('辞書を読み込めなかったため、成果物だけのチェックの一部（表記ゆれの一部・助詞の続き方など）を行っていません');
+    if (PC.englishDictionaryAvailable && !PC.englishDictionaryAvailable()) warn.push('英語の辞書を読み込めなかったため、英語のつづりを確認していません');
     const pname = q => { const n = PC.pageOf(newDoc.parts, q); return n ? `${newDoc.parts.length > 1 ? n.name + ' ' : ''}${n.page}ページ` : `${q + 1}ページ`; };   // 成果物のページの名前(ファイルが複数なら名前も)
     const JF = PC.jcheck(JP, TK, pname).sort((a, b) => a.q - b.q);
     if (PC.tokenizerRelease) PC.tokenizerRelease();

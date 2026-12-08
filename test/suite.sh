@@ -216,7 +216,7 @@ regressions=(
   test/annotvar/boundaries.cjs test/annotvar/scale.cjs
   test/annotvar/image-operators.cjs test/coverage/check.cjs
   test/mergevar/occurrences.cjs test/textvar/lines.cjs
-  test/echeck/dates.cjs test/jcheck/dates.cjs test/jcheck/trim-slug.cjs
+  test/echeck/dictionary.cjs test/echeck/dates.cjs test/jcheck/dates.cjs test/jcheck/trim-slug.cjs
   test/result/parts.cjs test/result/frames.cjs
 )
 stage_b_ok=0

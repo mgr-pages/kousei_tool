@@ -6,6 +6,7 @@
 (function () {
   let WORDS = null;
   const words = () => WORDS || (WORDS = new Set(((document.getElementById('en-words') || {}).textContent || '').split('\n').filter(Boolean)));
+  PC.englishDictionaryAvailable = () => words().size > 0;
 
   // 英語を読むための文字列。文字データからは空白を除いてあるため、元の空白(sp)・字の間のすきま・行の変わり目から語の切れ目を戻す
   //   行末のハイフンで切れた語(「collec-」「tion」)はつなぐ。at: 文字列の位置 → 文字の番号(戻した空白は -1)
@@ -76,7 +77,7 @@
 
   // P: [{ q, B }]、skip: ページごとの読まないまとまり(ページの端の切れ端など)の番号 → 項目 [{ q, box, kind, level, show, want, msg, ctx }]
   PC.echeck = (P, skip) => {
-    if (!words().size) return [];
+    const canSpell = PC.englishDictionaryAvailable();
     const out = [], views = P.map(({ B }, n) => englishText(B, skip[n]));
     const push = (n, i, len, kind, level, want, msg) => {
       const { s, at } = views[n], js = at.slice(i, i + len).filter(j => j >= 0);
@@ -87,7 +88,7 @@
     views.forEach(({ s }, n) => {
       // 辞書にない語(つづりの誤り?)。ハイフンでつないだ語は分けて調べる。2字以下・大文字だけの5字以下(略語)・途中に大文字がある語(商品名)・数字に続く語(品番)、
       //   カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
-      for (const m of s.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*/g)) {
+      for (const m of (canSpell ? s.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*/g) : [])) {
         const prev = s[m.index - 1] || '', next = s[m.index + m[0].length] || '';
         if (/[0-9_#@&]/.test(prev) || /[0-9_@]/.test(next) || (prev === '-' && /\d/.test(s[m.index - 2] || '')) || (next === '-' && /\d/.test(s[m.index + m[0].length + 1] || ''))) continue;
         // 名前の印: すぐあとにカタカナの読みのかっこ(「Lumora（ルモラ）」)、または ®・™ が付いている
