@@ -122,9 +122,9 @@
         if (an !== v) push(n, m.index, m[0].length, 'article', 'check', Art + ' ' + w, `「${w}」の前の冠詞は「${an ? 'a' : 'an'}」ではないか確認してください`);
       }
       // 日付と曜日(「Monday, October 26, 2027」「Oct. 26 (Mon)」「Monday 26 October」)・存在しない日付
-      const RES = [[new RegExp(`\\b${WD},?\\s+${MO}\\s+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
-        [new RegExp(`\\b${MO}\\s+${DAY}${YEAR}\\s*[,(（]?\\s*${WD}\\s*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
-        [new RegExp(`\\b${WD},?\\s+${DAY}\\s+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
+      const RES = [[new RegExp(`\\b${WD},?[ \\t]+${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
+        [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}[ \\t]*[,(（]?[ \\t]*${WD}[ \\t]*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
+        [new RegExp(`\\b${WD},?[ \\t]+${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
       const invalidDate = (m, mo, d) => push(n, m.index, m[0].length, 'date', 'need', '',
         `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`);
       const seen = [], inSeen = i => seen.some(([a, b]) => a <= i && i < b);
@@ -141,8 +141,8 @@
       }
       // 曜日のない日付にも、明記された年があれば同じ暦を使う。
       const dates = [
-        [new RegExp(`\\b${MO}\\s+${DAY}${YEAR}\\b`, 'gi'), m => [m[1], m[2], m[3]]],
-        [new RegExp(`\\b${DAY}\\s+${MO}${YEAR}\\b`, 'gi'), m => [m[2], m[1], m[3]]],
+        [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => [m[1], m[2], m[3]]],
+        [new RegExp(`\\b${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => [m[2], m[1], m[3]]],
       ];
       for (const [re, get] of dates) for (const m of s.matchAll(re)) {
         if (seen.some(([a, b]) => m.index < b && a < m.index + m[0].length)) continue;

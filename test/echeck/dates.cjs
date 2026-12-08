@@ -30,6 +30,16 @@ const pages = lines.map((line, q) => {
   }]);
   return { q, B: { chars, items: [{ s: line, box: [0, 0, line.length * 6, 10], bl: 10, size: 10 }] } };
 });
+// 独立した欄の曜日と日付。同じ欄の連続行へ移した場合だけ、曜日を検証する。
+for (const [weekdayX, dateY] of [[250, 30], [0, 12]]) {
+  const q = pages.length;
+  const parts = [['Monday', weekdayX, 0], ['January 1, 2028', 0, dateY]];
+  const items = parts.map(([s, x, y]) => ({ s, box: [x, y, x + s.length * 6, y + 10], bl: y + 10, size: 10 }));
+  const chars = parts.flatMap(([s, x, y], it) => [...s].flatMap((c, k) => c === ' ' ? [] : [{
+    c, k: c, it, sp: s[k - 1] === ' ', box: [x + k * 6, y, x + (k + 1) * 6, y + 10],
+  }]));
+  pages.push({ q, B: { chars, items } });
+}
 const findings = PC.echeck(pages, pages.map(() => new Set()))
   .filter(f => f.kind === 'date').map(({ q, show, want }) => ({ q, show, want }));
 assert.deepEqual(findings, [
@@ -38,5 +48,6 @@ assert.deepEqual(findings, [
   { q: 6, show: '29 February 2100', want: '' },
   { q: 8, show: 'Friday, February 30', want: '' },
   { q: 9, show: 'April 0', want: '' },
+  { q: 11, show: 'Monday', want: 'Saturday' },
 ]);
 console.log('OK');
