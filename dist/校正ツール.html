@@ -1382,6 +1382,29 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return -1;
   }
+  const pdfSpace = b => b === 0 || b === 9 || b === 10 || b === 12 || b === 13 || b === 32;
+  const digit = b => b >= 48 && b <= 57;
+  function precedingObject(u, from) {
+    // ページ辞書の長さに上限を置かず、オブジェクトの境界までバイト列をさかのぼる。
+    for (let i = u.lastIndexOf(111, from - 3); i >= 0; i = i ? u.lastIndexOf(111, i - 1) : -1) {
+      if (u[i + 1] !== 98 || u[i + 2] !== 106) continue;   // obj
+      if (u[i - 3] === 101 && u[i - 2] === 110 && u[i - 1] === 100) return null;   // endobj
+      if (!pdfSpace(u[i - 1])) continue;
+      let j = i - 1;
+      while (pdfSpace(u[j])) j--;
+      const genEnd = j + 1;
+      while (digit(u[j])) j--;
+      const genStart = j + 1;
+      if (genStart === genEnd || !pdfSpace(u[j])) continue;
+      while (pdfSpace(u[j])) j--;
+      const numEnd = j + 1;
+      while (digit(u[j])) j--;
+      const numStart = j + 1;
+      if (numStart === numEnd || (j >= 0 && !pdfSpace(u[j]))) continue;
+      return [numStart, latin1(u.subarray(numStart, numEnd)) + ' ' + latin1(u.subarray(genStart, genEnd))];
+    }
+    return null;
+  }
   const BOX_VALUE = /^(?:\[\s*([-+\d.\s]+)\]|(\d+)\s+(\d+)\s+R\b)/;
   function boxValue(t) {
     const m = BOX_VALUE.exec(t.trim());
@@ -1404,9 +1427,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (const name of ['/TrimBox', '/BleedBox']) {
       const pat = bytesOf(name);
       for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
-        const w0 = Math.max(0, i - 4096), w = latin1(u.subarray(w0, i)); let h = null;
-        for (const x of w.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)) h = x;
-        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, h[1] + ' ' + h[2]);
+        const h = i >= 3 && precedingObject(u, i);
+        if (h) heads.set(...h);
       }
     }
     for (const [p, num] of heads) { const e = findBytes(u, bytesOf('endobj'), p); readBoxes(latin1(u.subarray(p, e < 0 ? Math.min(u.length, p + 4096) : e)), num, out); }
@@ -4509,7 +4531,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const apart = (b, r) => PC.outsideTrim(r, b);
   const SLUG_FILE = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b/i;
   // 日付や時刻は本文にも現れる。欄外の項目全体がタイムスタンプの形なら印刷用とみなす。
-  const SLUG_STAMP = /^\s*\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?\s*$/;
+  const STAMP_DATE = String.raw`\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}日?`;
+  const STAMP_TIME = String.raw`\d{1,2}:\d{2}(?::\d{2})?`;
+  const SLUG_STAMP = new RegExp(String.raw`^\s*${STAMP_DATE}\s+${STAMP_TIME}\s*$`);
+  const SLUG_DATE = new RegExp(String.raw`^\s*${STAMP_DATE}\s*$`);
+  const SLUG_TIME = new RegExp(String.raw`^\s*${STAMP_TIME}\s*$`);
   const EDGE = { cut: 'ページの端で文字が切れています（データの切れ端が残っていないか確認してください）', out: '仕上がりの外に文字があります（断裁で落ちます。データの切れ端が残っていないか確認してください）', trim: '仕上がり線にかかって、文字が断裁で切れます' };
   function edges(pages) {
     const cls = pages.map(({ B }) => B.items.map(it => {
@@ -4523,8 +4549,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }));
     const cy = b => (b[1] + b[3]) / 2;
     //   決まった形の印刷用の情報と同じ行に並ぶ字(「ファイル名.indd   3   日付   時刻」のページ番号など)も、印刷用の情報とする
-    const fixed = pages.map(({ B }, n) => B.items.map((it, k) => cls[n][k] === 'out' && (SLUG_FILE.test(it.s) || SLUG_STAMP.test(it.s))));
     const sameLine = (a, b) => { const h = Math.max(a[3] - a[1], b[3] - b[1], 1); return Math.abs(cy(a) - cy(b)) < 0.5 * h && PC.gap(a, b) < 8 * h; };
+    const fixed = pages.map(({ B }, n) => {
+      const flags = B.items.map((it, k) => cls[n][k] === 'out' && (SLUG_FILE.test(it.s) || SLUG_STAMP.test(it.s)));
+      // PDFの文字抽出で日付と時刻が分かれた場合は、同じ行で続く2項目をタイムスタンプとして扱う。
+      B.items.forEach((a, k) => {
+        const b = B.items[k + 1];
+        if (cls[n][k] === 'out' && cls[n][k + 1] === 'out' && SLUG_DATE.test(a.s) && SLUG_TIME.test(b.s)
+            && a.box[2] <= b.box[0] && sameLine(a.box, b.box)) flags[k] = flags[k + 1] = true;
+      });
+      return flags;
+    });
     const slug = (n, k) => {
       const { items } = pages[n].B;
       return fixed[n][k] || items.some((o, j) => fixed[n][j] && sameLine(o.box, items[k].box));
