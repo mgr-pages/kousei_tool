@@ -41,7 +41,11 @@
   const apart = (b, r) => PC.outsideTrim(r, b);
   const SLUG_FILE = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b/i;
   // 日付や時刻は本文にも現れる。欄外の項目全体がタイムスタンプの形なら印刷用とみなす。
-  const SLUG_STAMP = /^\s*\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?\s*$/;
+  const STAMP_DATE = String.raw`\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}日?`;
+  const STAMP_TIME = String.raw`\d{1,2}:\d{2}(?::\d{2})?`;
+  const SLUG_STAMP = new RegExp(String.raw`^\s*${STAMP_DATE}\s+${STAMP_TIME}\s*$`);
+  const SLUG_DATE = new RegExp(String.raw`^\s*${STAMP_DATE}\s*$`);
+  const SLUG_TIME = new RegExp(String.raw`^\s*${STAMP_TIME}\s*$`);
   const EDGE = { cut: 'ページの端で文字が切れています（データの切れ端が残っていないか確認してください）', out: '仕上がりの外に文字があります（断裁で落ちます。データの切れ端が残っていないか確認してください）', trim: '仕上がり線にかかって、文字が断裁で切れます' };
   function edges(pages) {
     const cls = pages.map(({ B }) => B.items.map(it => {
@@ -55,8 +59,17 @@
     }));
     const cy = b => (b[1] + b[3]) / 2;
     //   決まった形の印刷用の情報と同じ行に並ぶ字(「ファイル名.indd   3   日付   時刻」のページ番号など)も、印刷用の情報とする
-    const fixed = pages.map(({ B }, n) => B.items.map((it, k) => cls[n][k] === 'out' && (SLUG_FILE.test(it.s) || SLUG_STAMP.test(it.s))));
     const sameLine = (a, b) => { const h = Math.max(a[3] - a[1], b[3] - b[1], 1); return Math.abs(cy(a) - cy(b)) < 0.5 * h && PC.gap(a, b) < 8 * h; };
+    const fixed = pages.map(({ B }, n) => {
+      const flags = B.items.map((it, k) => cls[n][k] === 'out' && (SLUG_FILE.test(it.s) || SLUG_STAMP.test(it.s)));
+      // PDFの文字抽出で日付と時刻が分かれた場合は、同じ行で続く2項目をタイムスタンプとして扱う。
+      B.items.forEach((a, k) => {
+        const b = B.items[k + 1];
+        if (cls[n][k] === 'out' && cls[n][k + 1] === 'out' && SLUG_DATE.test(a.s) && SLUG_TIME.test(b.s)
+            && a.box[2] <= b.box[0] && sameLine(a.box, b.box)) flags[k] = flags[k + 1] = true;
+      });
+      return flags;
+    });
     const slug = (n, k) => {
       const { items } = pages[n].B;
       return fixed[n][k] || items.some((o, j) => fixed[n][j] && sameLine(o.box, items[k].box));
