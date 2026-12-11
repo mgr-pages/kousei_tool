@@ -56,3 +56,34 @@ for mode, width in [('original', 360), ('same', 360), ('wider', 361.5)]:
         a = p.add_text_annot((280, 190), 'Check the event guide')
         a.update()
     d.save(out / f'picture-{mode}.pdf', deflate=True)
+
+# 1.44×3.24pt の小さな縦画。解像度とアンチエイリアスの違いを画素列で模擬する。
+# 塗り色を変更する対照は、同じ画素列を着色する版と、抽出できる6ptの文字で作る版。
+for mode in ('raster-old', 'raster-resampled', 'raster-recolored', 'text-old', 'text-recolored'):
+    original = mode.endswith('-old')
+    d = pdf.open()
+    height = 230 if original else 240
+    p = d.new_page(width=310 if original else 320, height=height)
+    if not original:
+        p.set_trimbox(pdf.Rect(0, 0, 310, 230))
+    for y, text in (
+        (40, 'FIELD NOTES AND SAMPLE GUIDE'),
+        (80, 'SAMPLE               REPORT               AND  EVENT'),
+        (120, 'ORCHARD WALK IN SUMMER'),
+        (160, 'KEEP THIS GUIDE FOR YOUR VISIT'),
+    ):
+        p.insert_text((30, y), text, fontsize=12)
+    if mode.startswith('raster'):
+        if mode == 'raster-resampled':
+            row = bytes([100, 100, 100] * 8)
+        elif mode == 'raster-recolored':
+            row = bytes([210, 100, 100, 210, 0, 0, 210, 0, 0, 210, 100, 100])
+        else:
+            row = bytes([100, 100, 100, 0, 0, 0, 0, 0, 0, 100, 100, 100])
+        glyph = pdf.Pixmap(pdf.csRGB, len(row) // 3, 9, row * 9, False)
+        p.insert_image(pdf.Rect(90, 74.16, 91.44, 77.4), pixmap=glyph, keep_proportion=False)
+    else:
+        p.insert_text((90, 77.4), 'I', fontsize=6, color=(0, 0, 0) if original else (0.8, 0, 0))
+    if original:
+        p.add_text_annot((260, 180), 'Independent instruction')
+    d.save(out / f'color-{mode}.pdf', deflate=True)

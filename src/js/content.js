@@ -335,7 +335,7 @@
     const page = await doc.getPage(pno + 1);
     let cached = imageBoxes.get(page);
     if (!cached || (stats && !cached.stats)) {
-      const data = stats ? { operators: 0, batched: 0 } : null;
+      const data = stats ? { operators: 0, batched: 0, small: 0, outside: 0, degenerate: 0 } : null;
       cached = { stats: data, boxes: readImageBoxes(page, data) };
       imageBoxes.set(page, cached);
     }
@@ -362,7 +362,14 @@
         Math.min(vp.width, Math.max(p[0], q[0], r[0], s[0])),
         Math.min(vp.height, Math.max(p[1], q[1], r[1], s[1])),
       ];
-      if (box[2] - box[0] > 4 && box[3] - box[1] > 4) out.push(box);
+      if (!box.every(Number.isFinite) || a * d === b * c) {
+        if (stats) stats.degenerate++;
+      } else if (box[2] <= box[0] || box[3] <= box[1]) {
+        if (stats) stats.outside++;
+      } else if (box[2] - box[0] <= 4 || box[3] - box[1] <= 4) {
+        // 小さなマスクや飾りを写真の範囲に含めない。
+        if (stats) stats.small++;
+      } else out.push(box);
     };
     const repeat = (a, b, c, d, positions) => {
       for (let j = 0; j < positions.length; j += 2) add(mul(m, [a, b, c, d, positions[j], positions[j + 1]]));

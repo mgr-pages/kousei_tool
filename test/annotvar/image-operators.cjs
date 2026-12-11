@@ -59,11 +59,20 @@ async function main() {
       ...individual('paintImageXObject', transforms.slice(0, 1)),
       ['paintImageXObjectRepeat', ['tile', 15, 12, positions]],
     ], stats), [expected[0], ...expected]);
-    assert.deepEqual(stats, { operators: 2, batched: 1, boxes: count + 1 });
+    assert.deepEqual(stats, { operators: 2, batched: 1, small: 0, outside: 0, degenerate: 0, boxes: count + 1 });
     const skewed = transforms.map(([a, , , d, x, y]) => [a, 2, 2, d, x, y]);
     assert.deepEqual(await boxes([['paintImageMaskXObjectRepeat', [{}, 15, 2, 2, 12, positions]]]),
       await boxes(individual('paintImageMaskXObject', skewed)));
   }
+  const stats = {};
+  const retained = await boxes(individual('paintImageXObject', [
+    ...Array.from({ length: 214 }, () => [15, 0, 0, 12, 15, 30]),
+    ...Array.from({ length: 152 }, () => [4, 0, 0, 12, 15, 30]),
+    [15, 0, 0, 12, 500, 30],
+    [15, 0, 0, 0, 15, 30],
+  ]), stats);
+  assert.equal(retained.length, 214);
+  assert.deepEqual(stats, { operators: 368, batched: 0, small: 152, outside: 1, degenerate: 1, boxes: 214 });
   console.log('OK');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

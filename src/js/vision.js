@@ -305,7 +305,7 @@
           for (let k = 0; k < i2 - i1; k++) mx = Math.max(mx, cb.colorDiff(oids[i1 + k], nids[j1 + k]));
           const threshold = 40;
           c.look = mx > threshold ? 'color' : 'same_look';
-          if (PC.DEBUG_COLORONLY === true && c.look === 'color') c.colorDebug = { glyphDelta: mx, glyphThreshold: threshold };
+          if (PC.DEBUG_COLORONLY === true) c.colorDebug = { glyphDelta: mx, glyphThreshold: threshold };
         }
       }
       out.push(c);

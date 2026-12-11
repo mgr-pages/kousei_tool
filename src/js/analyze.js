@@ -274,7 +274,7 @@
   function regionColorChanged(A, B, box, debug) {
     const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
     const x1 = Math.min(A.w, Math.ceil(box[2])), y1 = Math.min(A.h, Math.ceil(box[3]));
-    const step = 5, radius = 5, threshold = 26;
+    const step = Math.max(1, Math.round(1.8 * PC.S)), radius = step, threshold = 26;
     const columns = Math.ceil((x1 - x0) / step);
     if (debug) Object.assign(debug, {
       threshold, maxDelta: null, changed: false, gridPt: step / PC.S, radiusPt: radius / PC.S,
@@ -306,6 +306,25 @@
     }
     return false;
   }
+  // 同じ枠で符号付きの色差を積分する。字の縁がずれても、両側の差は相殺される。
+  function glyphRasterColorChanged(A, B, box, sourceSamplePt, debug) {
+    const samplePt = 1 / PC.S;
+    const margin = Math.ceil(sourceSamplePt / samplePt);
+    const x0 = Math.max(0, Math.floor(box[0]) - margin), y0 = Math.max(0, Math.floor(box[1]) - margin);
+    const x1 = Math.min(A.w, Math.ceil(box[2]) + margin), y1 = Math.min(A.h, Math.ceil(box[3]) + margin);
+    const sum = [0, 0, 0];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * A.w + x) * 4;
+      for (let k = 0; k < 3; k++) sum[k] += A.d[i + k] - B.d[i + k];
+    }
+    // 完全な黒白差に換算した面積(pt²)。字の枠の外周に沿う標本の揺れと、枠全体の小さな色差を許容する。
+    const widthPt = (box[2] - box[0]) * samplePt, heightPt = (box[3] - box[1]) * samplePt;
+    const deltaPt2 = Math.max(...sum.map(Math.abs)) * samplePt ** 2 / 255;
+    const thresholdPt2 = (widthPt + heightPt) * sourceSamplePt / 2 + 0.04 * widthPt * heightPt;
+    const changed = deltaPt2 > thresholdPt2;
+    if (debug) Object.assign(debug, { deltaPt2, thresholdPt2, sourceSamplePt, changed });
+    return changed;
+  }
   async function annotPage(src, p, nw, nc, cb, step, nref) {
     const { doc, i } = src.page(p);
     const baseImage = await PC.renderPage(doc, i, PC.DPI, false);
@@ -332,7 +351,7 @@
     const merged = [];   // 同じ行で1字以内に隣接する差分は1件にまとめる
     for (const c of ch) {
       const q = merged[merged.length - 1];
-      if (q && c.oi[0] - q.oi[1] <= 1 && c.nj[0] - q.nj[1] <= 1 && q.oi[1] > 0 && c.oi[0] < ot.length && ot[c.oi[0]].line === ot[q.oi[1] - 1].line) {
+      if (q && (q.look === 'color') === (c.look === 'color') && c.oi[0] - q.oi[1] <= 1 && c.nj[0] - q.nj[1] <= 1 && q.oi[1] > 0 && c.oi[0] < ot.length && ot[c.oi[0]].line === ot[q.oi[1] - 1].line) {
         q.oi = [q.oi[0], c.oi[1]]; q.nj = [q.nj[0], c.nj[1]]; q.tag = 'replace';
         q.obox = union([q.obox, c.obox].filter(Boolean)); q.nbox = union([q.nbox, c.nbox].filter(Boolean));
       } else merged.push(c);
@@ -377,9 +396,9 @@
       if (c.nbox) Bt.chars.forEach((ch, j) => { if (!PC.outside(c.nbox, ch.box.map((v, k) => (v - c0[k % 2]) * PC.S))) n.push(j); });
       return { o, n };
     };
-    // 写真の色が字に混ざる所は、PDFでその字に指定された塗りの色も見る。
+    // 対応する字が両側で確認できる所は、PDFで指定された塗りを優先する。
     const paintChange = (c, chars, debug) => {
-      if (!tx || !c.look || !c.obox || !c.nbox || (c.look === 'color' && !onPhoto(c))) return 0;
+      if (!tx || !c.look || !c.obox || !c.nbox) return 0;
       const { o, n } = chars || paintChars(c);
       if (!o.length || o.length !== n.length) return 0;
       const target = new Set(n);
@@ -405,7 +424,7 @@
       !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)), debug ? (debug.raster = {}) : null);
     const sameText = c => tx && c.textSame && !c.look;
     const debugChars = debugImages ? new Map() : null;
-    if (debugImages) for (const c of merged) if (c.look === 'color' && c.colorDebug) {
+    if (debugImages) for (const c of shapeOnly) if (c.colorDebug) {
       const bounds = union([c.obox, c.nbox].filter(Boolean));
       const chars = paintChars(c);
       debugChars.set(c, chars);
@@ -421,12 +440,24 @@
         paint: null, raster: null,
       });
     }
+    const sourceSamplePt = Math.max(1, Math.hypot(M[0], M[1]), Math.hypot(M[1], M[4])) / PC.S;
+    const confirmedPaint = new Set();
     const remove = new Set(shapeOnly.filter(c => {
-      if (styleChange(c)) return false;
+      const color = c.look === 'color';
+      if (!color && styleChange(c)) return false;
       const debug = c.colorDebug;
-      const paint = paintChange(c, debugChars?.get(c), debug && tx && debug.onPhoto && c.obox && c.nbox ? (debug.paint = {}) : null);
+      const paint = paintChange(c, debugChars?.get(c), debug && tx && c.obox && c.nbox ? (debug.paint = {}) : null);
       if (debug?.paint) debug.paint.result = paint;
-      if (paint) return paint < 0;
+      if (paint > 0) {
+        c.look = 'color';
+        confirmedPaint.add(c);
+        return false;
+      }
+      if (paint < 0) return true;
+      if (color && !onPhoto(c)) {
+        const bounds = union([c.obox, c.nbox]);
+        return !glyphRasterColorChanged(old, nw, bounds, sourceSamplePt, debug ? (debug.raster = {}) : null);
+      }
       return rasterNoise(c, debug) || sameText(c) || (c.look === 'same_look' && c.before && c.before === c.after && c.obox && c.nbox && ov(c.obox, c.nbox));
     }));
     for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
@@ -454,7 +485,7 @@
     const images = ob.filter(b => b.kind === 'image' && pd.has(b.box) && !rasterNoise({ obox: b.box }));
     const im = images.length ? PC.imageChanges(old, nw, images, nb) : [];
     im.forEach(imageShow);
-    const styles = merged.filter(c => !c.fromText && styleChange(c));
+    const styles = merged.filter(c => confirmedPaint.has(c) || (!c.fromText && styleChange(c)));
     dropUnchanged(pd, merged, im);
     for (const c of styles) if (!merged.includes(c)) merged.push(c);
     explainImages(pd, old, nw, merged, im, [...pairs.map(([k, l]) => [ot[k] && ot[k].box, nt[l] && nt[l].box]), ...(tx ? tx.moved : [])]);   // 画像の変化は、字の変化・字の移動で説明できない描画の違いだけ

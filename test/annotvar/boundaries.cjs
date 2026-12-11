@@ -73,6 +73,20 @@ async function main() {
       size: ['注釈（四角）の変更（形・位置）'],
     },
   });
+  PC.DEBUG_COLORONLY = true;
+  const resampled = await run('color-raster-old', 'color-raster-resampled');
+  assert.deepEqual(resampled.map(({ cat, note }) => [cat, note]), [['B', 'Independent instruction']]);
+  const raster = (await run('color-raster-old', 'color-raster-recolored')).filter(f => f.color);
+  assert.equal(raster.length, 1);
+  assert.equal(raster[0].cat, 'C3');
+  assert.equal(raster[0].debugColorOnly.pdfFill.oldChars, 0);
+  assert.equal(raster[0].debugColorOnly.pdfFill.newChars, 0);
+  assert.equal(raster[0].debugColorOnly.raster.changed, true);
+  const recolored = (await run('color-text-old', 'color-text-recolored')).filter(f => f.color);
+  assert.equal(recolored.length, 1);
+  assert.equal(recolored[0].cat, 'C3');
+  assert.equal(recolored[0].debugColorOnly.paint.result, 1);
+  assert.equal(recolored[0].debugColorOnly.raster, null);
   console.log('OK');
 }
 
