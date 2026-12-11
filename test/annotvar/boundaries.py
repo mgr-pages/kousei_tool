@@ -44,3 +44,15 @@ for mode in ('original', 'same', 'color', 'size'):
     a.set_colors(stroke=(0, 0, 1) if mode == 'color' else (1, 0, 0))
     a.update()
     d.save(out / f'square-{mode}.pdf')
+
+# 注釈付きの画像原稿。成果物だけ右側に白い余白を1.5pt足す対照を作る。
+source, original = page()
+picture = original.get_pixmap(matrix=pdf.Matrix(1.5, 1.5))
+for mode, width in [('original', 360), ('same', 360), ('wider', 361.5)]:
+    d = pdf.open()
+    p = d.new_page(width=width, height=240)
+    p.insert_image(pdf.Rect(0, 0, 360, 240), pixmap=picture)
+    if mode == 'original':
+        a = p.add_text_annot((280, 190), 'Check the event guide')
+        a.update()
+    d.save(out / f'picture-{mode}.pdf', deflate=True)

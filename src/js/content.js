@@ -331,29 +331,62 @@
 
   // ---- ページに置かれた画像の範囲(pt): 描画命令をたどり、画像が描かれる単位正方形を写す ----
   const imageBoxes = new WeakMap();
-  PC.imageBoxes = async (doc, pno) => {
+  PC.imageBoxes = async (doc, pno, stats) => {
     const page = await doc.getPage(pno + 1);
-    if (!imageBoxes.has(page)) imageBoxes.set(page, readImageBoxes(page));
-    return imageBoxes.get(page);
+    let cached = imageBoxes.get(page);
+    if (!cached || (stats && !cached.stats)) {
+      const data = stats ? { operators: 0, batched: 0 } : null;
+      cached = { stats: data, boxes: readImageBoxes(page, data) };
+      imageBoxes.set(page, cached);
+    }
+    const boxes = await cached.boxes;
+    if (stats) Object.assign(stats, cached.stats, { boxes: boxes.length });
+    return boxes;
   };
-  async function readImageBoxes(page) {
+  async function readImageBoxes(page, stats) {
     const vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
     const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
-    const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject].filter(x => x !== undefined));
+    const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject, O.paintSolidColorImageMask].filter(x => x !== undefined));
+    const grouped = stats && new Set([O.paintImageXObjectRepeat, O.paintImageMaskXObjectRepeat,
+      O.paintInlineImageXObjectGroup, O.paintImageMaskXObjectGroup].filter(x => x !== undefined));
     const out = [], stack = [];
     let m = [1, 0, 0, 1, 0, 0];
+    const add = ([a, b, c, d, e, f]) => {
+      const p = vp.convertToViewportPoint(e, f);
+      const q = vp.convertToViewportPoint(a + e, b + f);
+      const r = vp.convertToViewportPoint(c + e, d + f);
+      const s = vp.convertToViewportPoint(a + c + e, b + d + f);
+      const box = [
+        Math.max(0, Math.min(p[0], q[0], r[0], s[0])),
+        Math.max(0, Math.min(p[1], q[1], r[1], s[1])),
+        Math.min(vp.width, Math.max(p[0], q[0], r[0], s[0])),
+        Math.min(vp.height, Math.max(p[1], q[1], r[1], s[1])),
+      ];
+      if (box[2] - box[0] > 4 && box[3] - box[1] > 4) out.push(box);
+    };
+    const repeat = (a, b, c, d, positions) => {
+      for (let j = 0; j < positions.length; j += 2) add(mul(m, [a, b, c, d, positions[j], positions[j + 1]]));
+    };
     for (let k = 0; k < ol.fnArray.length; k++) {
       const fn = ol.fnArray[k], args = ol.argsArray[k];
+      if (stats && grouped.has(fn)) { stats.batched++; stats.operators++; }
+      else if (stats && IMG.has(fn)) stats.operators++;
       if (fn === O.save) stack.push(m);
       else if (fn === O.restore) m = stack.pop() || [1, 0, 0, 1, 0, 0];
       else if (fn === O.transform) m = mul(m, args);
       else if (fn === O.paintFormXObjectBegin) { stack.push(m); if (args && args[0]) m = mul(m, args[0]); }
       else if (fn === O.paintFormXObjectEnd) m = stack.pop() || [1, 0, 0, 1, 0, 0];
-      else if (IMG.has(fn)) {
-        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => vp.convertToViewportPoint(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
-        const b = [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
-        const c = [Math.max(0, b[0]), Math.max(0, b[1]), Math.min(vp.width, b[2]), Math.min(vp.height, b[3])];
-        if (c[2] - c[0] > 4 && c[3] - c[1] > 4) out.push(c);
+      else if (IMG.has(fn)) add(m);
+      // PDF.js は複数の画像描画を一命令にまとめる。各画像の変換を現在の座標変換に重ねる。
+      else if (fn === O.paintImageXObjectRepeat) {
+        const [, sx, sy, positions] = args;
+        repeat(sx, 0, 0, sy, positions);
+      } else if (fn === O.paintImageMaskXObjectRepeat) {
+        const [, a, b, c, d, positions] = args;
+        repeat(a, b, c, d, positions);
+      } else if (fn === O.paintInlineImageXObjectGroup || fn === O.paintImageMaskXObjectGroup) {
+        const images = args[fn === O.paintInlineImageXObjectGroup ? 1 : 0];
+        for (const image of images) add(mul(m, image.transform));
       }
     }
     page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(画像の多いページで、照合中のメモリが上限の目安を超えないように)

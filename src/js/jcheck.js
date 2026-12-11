@@ -35,11 +35,17 @@
 
   // ---- ページの端の切れ端 ----
   //   ページの外枠をまたぐ文字(ページの端で切れている)、仕上がりの外(断裁で落ちる所)にある文字、仕上がり線をまたぐ文字(断裁で切れる)を挙げる
-  //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字か、ほかのページの同じ高さに同じ形の文字があるもの)は除く
+  //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字や同じ行に並ぶ字)は除く
   //   切れ端と仕上がりの外の文字は、ほかのチェック(かっこの対応など)では読まない
   const inside = (b, r, m) => b[0] >= r[0] - m && b[1] >= r[1] - m && b[2] <= r[2] + m && b[3] <= r[3] + m;
   const apart = (b, r) => PC.outsideTrim(r, b);
-  const SLUG = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b|\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}|\d{1,2}:\d{2}/i;
+  const SLUG_FILE = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b/i;
+  // 日付や時刻は本文にも現れる。欄外の項目全体がタイムスタンプの形なら印刷用とみなす。
+  const STAMP_DATE = String.raw`\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}日?`;
+  const STAMP_TIME = String.raw`\d{1,2}:\d{2}(?::\d{2})?`;
+  const SLUG_STAMP = new RegExp(String.raw`^\s*${STAMP_DATE}\s+${STAMP_TIME}\s*$`);
+  const SLUG_DATE = new RegExp(String.raw`^\s*${STAMP_DATE}\s*$`);
+  const SLUG_TIME = new RegExp(String.raw`^\s*${STAMP_TIME}\s*$`);
   const EDGE = { cut: 'ページの端で文字が切れています（データの切れ端が残っていないか確認してください）', out: '仕上がりの外に文字があります（断裁で落ちます。データの切れ端が残っていないか確認してください）', trim: '仕上がり線にかかって、文字が断裁で切れます' };
   function edges(pages) {
     const cls = pages.map(({ B }) => B.items.map(it => {
@@ -51,14 +57,22 @@
       if (apart(b, B.trim)) return 'out';
       return inside(b, B.trim, m) ? null : 'trim';
     }));
-    const key = it => it.s.replace(/\s/g, '').replace(/\d+/g, '9'), cy = b => (b[1] + b[3]) / 2;
+    const cy = b => (b[1] + b[3]) / 2;
     //   決まった形の印刷用の情報と同じ行に並ぶ字(「ファイル名.indd   3   日付   時刻」のページ番号など)も、印刷用の情報とする
-    const fixed = pages.map(({ B }, n) => B.items.map((it, k) => cls[n][k] === 'out' && SLUG.test(it.s)));
     const sameLine = (a, b) => { const h = Math.max(a[3] - a[1], b[3] - b[1], 1); return Math.abs(cy(a) - cy(b)) < 0.5 * h && PC.gap(a, b) < 8 * h; };
+    const fixed = pages.map(({ B }, n) => {
+      const flags = B.items.map((it, k) => cls[n][k] === 'out' && (SLUG_FILE.test(it.s) || SLUG_STAMP.test(it.s)));
+      // PDFの文字抽出で日付と時刻が分かれた場合は、同じ行で続く2項目をタイムスタンプとして扱う。
+      B.items.forEach((a, k) => {
+        const b = B.items[k + 1];
+        if (cls[n][k] === 'out' && cls[n][k + 1] === 'out' && SLUG_DATE.test(a.s) && SLUG_TIME.test(b.s)
+            && a.box[2] <= b.box[0] && sameLine(a.box, b.box)) flags[k] = flags[k + 1] = true;
+      });
+      return flags;
+    });
     const slug = (n, k) => {
-      const it = pages[n].B.items[k];
-      if (fixed[n][k] || pages[n].B.items.some((o, j) => fixed[n][j] && sameLine(o.box, it.box))) return true;
-      return pages.some(({ B }, m) => m !== n && B.items.some((o, j) => cls[m][j] === 'out' && key(o) === key(it) && Math.abs(cy(o.box) - cy(it.box)) < 3));
+      const { items } = pages[n].B;
+      return fixed[n][k] || items.some((o, j) => fixed[n][j] && sameLine(o.box, items[k].box));
     };
     const found = [], skip = pages.map(() => new Set());
     pages.forEach(({ q, B }, n) => {
@@ -91,34 +105,48 @@
   }
 
   // ---- 日付と曜日 ----
-  //   年がない日付は、成果物にいちばん多く出てくる年(なければ今年と来年のどちらでも合わないとき)で調べる。「〜22日（月）」のように月がない日付は前の日付の月
+  // 月の省略は、範囲記号で直接つながる前の日付から補う。
   function dates(pages) {
-    const years = new Map();
-    for (const { s } of pages) for (const m of nfkc(s).matchAll(/(\d{4})年|令和(\d{1,2}|元)年/g)) { const y = m[1] ? +m[1] : 2018 + (m[2] === '元' ? 1 : +m[2]); if (y > 1900 && y < 2200) years.set(y, (years.get(y) || 0) + 1); }
-    const yDoc = [...years].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0];
-    const now = new Date().getFullYear(), yGuess = yDoc ? [yDoc[0]] : [now, now + 1];
     const out = [];
-    for (const pg of pages) {
-      const t = nfkc(pg.s);
-      let lastY = null, lastM = null;
-      const W = '[(]([日月火水木金土])(?:曜日?)?(?:[・･/][祝休]日?)?[)]';
-      const re = new RegExp(`(?:(\\d{4})年|令和(\\d{1,2}|元)年)?\\s*(?:(\\d{1,2})月)?(\\d{1,2})日\\s*${W}|(?:(\\d{4})[./])?(\\d{1,2})[./](\\d{1,2})\\s*${W}`, 'g');
+    const W = '[(]([日月火水木金土])(?:曜日?)?(?:[・･/][祝休]日?)?[)]';
+    const re = new RegExp(`(?<!\\d)(?:(\\d{4})年|令和(\\d{1,2}|元)年)?\\s*(?:(\\d{1,2})月)?(\\d{1,2})日(?:\\s*${W})?|(?<![\\d./])(?:(\\d{4})[./])?(\\d{1,2})[./](\\d{1,2})\\s*${W}`, 'g');
+    const blocks = pages.flatMap(pg => {
+      let start = 0;
+      const column = PC.singleDateColumn(pg.B.items) ? pg : null;
+      return nfkc(pg.s).split('\u0000').map(t => {
+        const block = { pg, start, t, column };
+        start += t.length + 1;
+        return block;
+      });
+    });
+    const context = PC.dateYearContext(blocks);
+    blocks.forEach(({ pg, start, t }, block) => {
+      const entries = [];
+      let prev = null;
       for (const m of t.matchAll(re)) {
-        let y, mo, d, w;
-        if (m[4]) { y = m[1] ? +m[1] : m[2] ? 2018 + (m[2] === '元' ? 1 : +m[2]) : null; mo = m[3] ? +m[3] : lastM; d = +m[4]; w = m[5]; }
-        else { y = m[6] ? +m[6] : null; mo = +m[7]; d = +m[8]; w = m[9]; }
-        if (!mo || mo > 12 || d < 1 || d > 31) continue;
-        if (y) lastY = y;
-        lastM = mo;
-        const ys = y ? [y] : lastY ? [lastY] : yGuess;
-        const ok = ys.some(yy => { const dt = new Date(Date.UTC(yy, mo - 1, d)); return dt.getUTCMonth() === mo - 1 && WD[dt.getUTCDay()] === w; });
-        if (ok) continue;
-        const yy = ys[0], dt = new Date(Date.UTC(yy, mo - 1, d));
-        if (dt.getUTCMonth() !== mo - 1) { out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: `${mo}月${d}日という日付はありません` }); continue; }
-        const real = WD[dt.getUTCDay()], wi = m.index + m[0].lastIndexOf(w);
-        out.push({ pg, i: wi, n: 1, kind: 'date', level: 'need', want: real, msg: `${y || lastY ? '' : '（年の書いていない日付は' + yy + '年として計算）'}${yy}年${mo}月${d}日は${real}曜日です` });
+        const y = m[1] || m[6] ? +(m[1] || m[6]) : m[2] ? 2018 + (m[2] === '元' ? 1 : +m[2]) : null;
+        const entry = { m, y, mo: m[3] || m[7] ? +(m[3] || m[7]) : null, d: +(m[4] || m[8]), w: m[5] || m[9] };
+        const separator = prev ? t.slice(prev.m.index + prev.m[0].length, m.index) : '';
+        if (entry.mo === null && /^[ \t]*[〜～~–—-][ \t]*$/.test(separator)) entry.mo = prev.mo;
+        entry.rolls = entry.mo !== null && PC.dateRange(prev, entry, separator, context[block]);
+        prev = entry.mo === null ? null : entry;
+        if (prev) entries.push(entry);
       }
-    }
+      for (const { m, y, mo, d, w, rolls } of entries) {
+        const check = PC.checkCalendar(y ?? context[block], mo, d, WD.indexOf(w), rolls);
+        const { prefix, suffix } = check;
+        const i = start + m.index;
+        if (!check.date) {
+          const invalid = mo < 1 || mo > 12 ? `${mo}月という月はありません` : `${mo}月${d}日という日付はありません`;
+          out.push({ pg, i, n: m[0].length, kind: 'date', level: 'need', want: '', msg: prefix + invalid + suffix });
+          continue;
+        }
+        const real = WD[check.actual];
+        if (!w || real === w) continue;
+        const wi = i + m[0].lastIndexOf(w);
+        out.push({ pg, i: wi, n: 1, kind: 'date', level: 'need', want: real, msg: `${prefix}${check.y}年${mo}月${d}日は${real}曜日です${suffix}` });
+      }
+    });
     return out;
   }
 
@@ -435,18 +463,6 @@
     return out;
   }
 
-  // ---- 曜日のない日付で、存在しない日付(「2月30日」「4月31日」) ----
-  function badDates(pages) {
-    const out = [];
-    for (const pg of pages) for (const m of nfkc(pg.s).matchAll(/(?:(\d{4})年\s*)?(?<!\d)(\d{1,2})月(\d{1,2})日(?!\s*[(（][日月火水木金土])/g)) {
-      const y = m[1] ? +m[1] : 2024, mo = +m[2], d = +m[3];   // 年がなければ、うるう年として2月29日を認める
-      if (mo < 1 || mo > 12) { out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: `${mo}月という月はありません` }); continue; }
-      const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-      if (d < 1 || d > last) out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: `${mo}月${d}日という日付はありません${m[1] ? `（${y}年）` : ''}` });
-    }
-    return out;
-  }
-
   // ---- 表記ゆれ(成果物全体で、同じ語の書き方が混ざっているもの) ----
   //   送りがなを省いた書き方(「申込」など)は、うしろに漢字が続くとき(「申込書」「取扱店」など、複合語の決まった書き方)は数えない
   const YURE = [
@@ -655,7 +671,7 @@
   PC.jcheck = (pages, tk, pname) => {
     const E = edges(pages), P = pages.map(({ q, B }, n) => ({ q, B, ...textOf(B, E.skip[n]) }));
     const M2 = tk ? morph(P, tk) : P.flatMap(pg => [...pg.s.matchAll(RANUKI)].map(m => ({ pg, i: m.index, n: m[0].length, kind: 'ranuki', level: 'check', want: m[0].replace(/れ(る|ます|ません|ない|た|て)$/, 'られ$1'), msg: 'ら抜き言葉の可能性があります（「〜られる」）' })));
-    let raw = [...dates(P), ...badDates(P), ...P.flatMap(parens), ...P.flatMap(pg => rules(pg, tk)), ...M2, ...(tk && PC.jgram ? PC.jgram(P) : []), ...P.flatMap(numbers), ...yure(P), ...(tk ? yureDict(P, tk) : []), ...mixes(P), ...prices(P, pname), ...noteRefs(P)];
+    let raw = [...dates(P), ...P.flatMap(parens), ...P.flatMap(pg => rules(pg, tk)), ...M2, ...(tk && PC.jgram ? PC.jgram(P) : []), ...P.flatMap(numbers), ...yure(P), ...(tk ? yureDict(P, tk) : []), ...mixes(P), ...prices(P, pname), ...noteRefs(P)];
     // 同じ所の同じ種類の項目は1つにする(決まった言い方の一覧と辞書の両方で見つかったもの)
     raw = raw.filter((r, k) => r.multi || !raw.some((o, j) => j < k && !o.multi && o.pg === r.pg && o.kind === r.kind && o.i < r.i + r.n && r.i < o.i + o.n));
     const out = [...E.found, ...(PC.echeck ? PC.echeck(P, E.skip) : [])];   // 英語(echeck.js)

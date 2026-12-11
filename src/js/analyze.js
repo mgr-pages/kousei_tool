@@ -233,13 +233,20 @@
   // ---- 原稿のPDFのページが、成果物と同じデータから書き出したものか(紙のスキャンでないか)を、描画を比べて測る ----
   //   注釈を消した原稿のページと成果物のページを、同じ解像度(50dpi)でそのまま描いて重ね、インクのある画素(どちらかが白でない)の
   //   半分以上が同じ色(差 8 以内)なら、同じデータから書き出したもの。紙のスキャンは、位置・にじみ・紙の色がそろわないので、ほとんど
-  //   一致しない(テストの紙のスキャン9ページで 0.3〜3%。同じデータから書き出したPDFは 82〜100%)。ページの大きさが違えば測らない(false)
+  //   一致しない(テストの紙のスキャン9ページで 0.3〜3%。同じデータから書き出したPDFは 82〜100%)。
   //   (これまでは「文字データがあるか」「ページを覆う画像があるか」で決めていたため、ページ全体が1枚の画像のPDFは、成果物と
   //   描画がまったく同じでも紙のスキャンとして扱い、描き方の違い(300dpi で描いて縮めたもの と 200dpi の描画)を違いとしていた)
   async function sameSource(doc, i, newDoc, q) {
     const D = 50, A = await PC.renderPage(doc, i, D, false), B = await PC.renderPage(newDoc, q, D, false);
-    if (A.w !== B.w || A.h !== B.h) return false;
-    const a = A.d, b = B.d;
+    const w = Math.max(A.w, B.w), h = Math.max(A.h, B.h);
+    const withMargin = img => {
+      if (img.w === w && img.h === h) return img.d;
+      // 描画の原点は保ち、ページの外を白として比べる。片側の余白に追加された絵も数える。
+      const d = new Uint8ClampedArray(w * h * 4).fill(255);
+      for (let y = 0; y < img.h; y++) d.set(img.d.subarray(y * img.w * 4, (y + 1) * img.w * 4), y * w * 4);
+      return d;
+    };
+    const a = withMargin(A), b = withMargin(B);
     let ink = 0, same = 0;
     for (let j = 0; j < a.length; j += 4) {
       if (a[j] >= 245 && a[j + 1] >= 245 && a[j + 2] >= 245 && b[j] >= 245 && b[j + 1] >= 245 && b[j + 2] >= 245) continue;
@@ -264,11 +271,15 @@
   }
   // 分割画像の差は、近い画素で色を平均してから見る。
   // 小さな揺れは相殺され、同じ方向に続く色差は残る。
-  function regionColorChanged(A, B, box) {
+  function regionColorChanged(A, B, box, debug) {
     const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
     const x1 = Math.min(A.w, Math.ceil(box[2])), y1 = Math.min(A.h, Math.ceil(box[3]));
-    const step = 5;
-    const radius = 5, columns = Math.ceil((x1 - x0) / step);
+    const step = 5, radius = 5, threshold = 26;
+    const columns = Math.ceil((x1 - x0) / step);
+    if (debug) Object.assign(debug, {
+      threshold, maxDelta: null, changed: false, gridPt: step / PC.S, radiusPt: radius / PC.S,
+      widthPt: Math.max(0, x1 - x0) / PC.S, heightPt: Math.max(0, y1 - y0) / PC.S,
+    });
     let prev = new Uint8Array(Math.max(0, columns));
     for (let y = y0; y < y1; y += step) {
       const row = new Uint8Array(prev.length);
@@ -282,9 +293,13 @@
         }
         const delta = Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) / ((bottom - top) * (right - left));
         const i = (x - x0) / step;
-        if (delta >= 26) {
+        if (debug) debug.maxDelta = Math.max(debug.maxDelta ?? 0, delta);
+        if (delta >= threshold) {
           row[i] = 1;
-          if (prev[i] && i > 0 && row[i - 1] && prev[i - 1]) return true;
+          if (prev[i] && i > 0 && row[i - 1] && prev[i - 1]) {
+            if (debug) debug.changed = true;
+            return true;
+          }
         }
       }
       prev = row;
@@ -322,8 +337,24 @@
         q.obox = union([q.obox, c.obox].filter(Boolean)); q.nbox = union([q.nbox, c.nbox].filter(Boolean));
       } else merged.push(c);
     }
-    const oldPics = (await PC.imageBoxes(doc, i)).map(b => toNew(b.map(v => v * PC.S)));
-    const newPics = (await PC.imageBoxes(nref.doc, nref.q)).map(b => b.map((v, k) => (v - c0[k % 2]) * PC.S));
+    const debugImages = PC.DEBUG_COLORONLY === true ? { old: {}, new: {} } : null;
+    const oldPics = (await PC.imageBoxes(doc, i, debugImages?.old)).map(b => toNew(b.map(v => v * PC.S)));
+    const newPics = (await PC.imageBoxes(nref.doc, nref.q, debugImages?.new)).map(b => b.map((v, k) => (v - c0[k % 2]) * PC.S));
+    const photoGeometry = (b, pics) => {
+      if (!b) return null;
+      let gap = Infinity, overlap = 0, near = 0, touching = 0;
+      for (const p of pics) {
+        const g = PC.gap(b, p);
+        gap = Math.min(gap, g);
+        near += Number(g <= 1);
+        const w = Math.max(0, Math.min(b[2], p[2]) - Math.max(b[0], p[0]));
+        const h = Math.max(0, Math.min(b[3], p[3]) - Math.max(b[1], p[1]));
+        overlap = Math.max(overlap, w * h);
+        touching += Number(g === 0 && (w === 0 || h === 0));
+      }
+      return { gapPt: Number.isFinite(gap) ? gap / PC.S : null, overlapPt2: overlap / PC.S ** 2, touching, near };
+    };
+    const geometry = b => ({ old: photoGeometry(b, oldPics), new: photoGeometry(b, newPics) });
     const inPics = (b, pics) => b && pics.some(p => {
       const [x, y] = PC.center(b);
       return x >= p[0] && x <= p[2] && y >= p[1] && y <= p[3];
@@ -340,34 +371,63 @@
     const shapeOnly = merged.filter(c => !c.fromText && !c.txt);
     const photoOverlap = (b, pics) => b && pics.some(p => PC.gap(b, p) <= 1);
     const onPhoto = c => [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) && photoOverlap(b, newPics));
-    // 写真の色が字に混ざる所は、PDFでその字に指定された塗りの色も見る。
-    const paintChange = c => {
-      if (!tx || !c.look || !c.obox || !c.nbox || (c.look === 'color' && !onPhoto(c))) return 0;
+    const paintChars = c => {
       const o = [], n = [];
-      At.chars.forEach((ch, i) => { if (!PC.outside(c.obox, toNew(ch.box.map(v => v * PC.S)))) o.push(i); });
-      Bt.chars.forEach((ch, j) => { if (!PC.outside(c.nbox, ch.box.map((v, k) => (v - c0[k % 2]) * PC.S))) n.push(j); });
+      if (c.obox) At.chars.forEach((ch, i) => { if (!PC.outside(c.obox, toNew(ch.box.map(v => v * PC.S)))) o.push(i); });
+      if (c.nbox) Bt.chars.forEach((ch, j) => { if (!PC.outside(c.nbox, ch.box.map((v, k) => (v - c0[k % 2]) * PC.S))) n.push(j); });
+      return { o, n };
+    };
+    // 写真の色が字に混ざる所は、PDFでその字に指定された塗りの色も見る。
+    const paintChange = (c, chars, debug) => {
+      if (!tx || !c.look || !c.obox || !c.nbox || (c.look === 'color' && !onPhoto(c))) return 0;
+      const { o, n } = chars || paintChars(c);
       if (!o.length || o.length !== n.length) return 0;
       const target = new Set(n);
+      const maxPositionRatio = 0.4;
+      if (debug) Object.assign(debug, { pairedFills: 0, maxPositionDeltaPt: 0, maxPositionRatio });
       let changed = false;
       for (const i of o) {
         const j = tx.links.get(i), a = At.chars[i], b = Bt.chars[j];
         if (!target.has(j) || a.c !== b.c || !(a.fill >= 0 && b.fill >= 0)) return 0;
         const p = toNew(a.box.map(v => v * PC.S));
         const q = b.box.map((v, k) => (v - c0[k % 2]) * PC.S);
-        if (p.some((v, k) => Math.abs(v - q[k]) > 0.4 * (p[3] - p[1]))) return 0;
+        if (debug) {
+          debug.pairedFills++;
+          debug.maxPositionDeltaPt = Math.max(debug.maxPositionDeltaPt, ...p.map((v, k) => Math.abs(v - q[k]) / PC.S));
+        }
+        if (p.some((v, k) => Math.abs(v - q[k]) > maxPositionRatio * (p[3] - p[1]))) return 0;
         changed ||= a.fill !== b.fill;
       }
       return changed ? 1 : -1;
     };
     // 画像の分け方が違うときは、再圧縮や再描画の細かい色の揺れも調べる。
-    const rasterNoise = c => onPhoto(c) && !styleChange(c) &&
-      !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)));
+    const rasterNoise = (c, debug) => onPhoto(c) && !styleChange(c) &&
+      !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)), debug ? (debug.raster = {}) : null);
     const sameText = c => tx && c.textSame && !c.look;
+    const debugChars = debugImages ? new Map() : null;
+    if (debugImages) for (const c of merged) if (c.look === 'color' && c.colorDebug) {
+      const bounds = union([c.obox, c.nbox].filter(Boolean));
+      const chars = paintChars(c);
+      debugChars.set(c, chars);
+      Object.assign(c.colorDebug, {
+        images: debugImages, before: geometry(c.obox), after: geometry(c.nbox),
+        photoGapThresholdPt: 1 / PC.S, onPhoto: onPhoto(c), styleNote: styleChange(c), textComparison: !!tx,
+        widthPt: (bounds[2] - bounds[0]) / PC.S, heightPt: (bounds[3] - bounds[1]) / PC.S,
+        pdfFill: {
+          oldChars: chars.o.length, newChars: chars.n.length,
+          oldFillKnown: chars.o.filter(i => At.chars[i].fill >= 0).length,
+          newFillKnown: chars.n.filter(i => Bt.chars[i].fill >= 0).length,
+        },
+        paint: null, raster: null,
+      });
+    }
     const remove = new Set(shapeOnly.filter(c => {
       if (styleChange(c)) return false;
-      const paint = paintChange(c);
+      const debug = c.colorDebug;
+      const paint = paintChange(c, debugChars?.get(c), debug && tx && debug.onPhoto && c.obox && c.nbox ? (debug.paint = {}) : null);
+      if (debug?.paint) debug.paint.result = paint;
       if (paint) return paint < 0;
-      return rasterNoise(c) || sameText(c) || (c.look === 'same_look' && c.before && c.before === c.after && c.obox && c.nbox && ov(c.obox, c.nbox));
+      return rasterNoise(c, debug) || sameText(c) || (c.look === 'same_look' && c.before && c.before === c.after && c.obox && c.nbox && ov(c.obox, c.nbox));
     }));
     for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
     for (const c of shapeOnly) if (c.look !== 'color' && [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) || photoOverlap(b, newPics))) {
@@ -472,7 +532,7 @@
     //   指示の範囲の中がまったく同じ(stillIn)なら、画像・図版の変化は、その指示の「直った」に数えない(となりの字が動いただけの所など)
     if (pd) for (const a of an) { const qs = a.quads && a.quads.length ? a.quads : [a.box]; a.still = !styleNotes.some(n => n.text === a.note && ov(n.box, a.box)) && !qs.some(q => pd.has(q, 3 * PC.S + 2)); a.stillIn = !qs.some(q => pd.has(q, 1)); }
     //   base: 注釈を消した原稿の描画(パタパタ表示で成果物と交互に出す。赤字の印がちらつかないように)
-    return { kind: 'annot', ot, ol, nt, nl, ch: merged, im, an, notes, pairs: [...pairs, ...lookPairs], oc, nc, tx, restBoxes: restBoxesOf(rm, used, old.w, old.h), left: shown, right: nw, base: baseImage, flipM: M, w: old.w };
+    return { kind: 'annot', ...(debugImages ? { colorGeometry: geometry } : {}), ot, ol, nt, nl, ch: merged, im, an, notes, pairs: [...pairs, ...lookPairs], oc, nc, tx, restBoxes: restBoxesOf(rm, used, old.w, old.h), left: shown, right: nw, base: baseImage, flipM: M, w: old.w };
   }
 
   // 数字のまとまり(桁区切り・小数点・時刻・日付の区切り)の中の違いを1件にまとめる(字形で比べるページ)
@@ -3749,6 +3809,7 @@
     //   (辞書は、使い終わったら手放す(約130MB)。照合のたびに読み込み直す(1秒ほど))
     G.at('check', '成果物だけで文字・表記を確認しています', C.checkBase / (C.checkBase + C.check * nNew)); await PC.tick();
     if (!TK) warn.push('辞書を読み込めなかったため、成果物だけのチェックの一部（表記ゆれの一部・助詞の続き方など）を行っていません');
+    if (PC.englishDictionaryAvailable && !PC.englishDictionaryAvailable()) warn.push('英語の辞書を読み込めなかったため、英語のつづりを確認していません');
     const pname = q => { const n = PC.pageOf(newDoc.parts, q); return n ? `${newDoc.parts.length > 1 ? n.name + ' ' : ''}${n.page}ページ` : `${q + 1}ページ`; };   // 成果物のページの名前(ファイルが複数なら名前も)
     const JF = PC.jcheck(JP, TK, pname).sort((a, b) => a.q - b.q);
     if (PC.tokenizerRelease) PC.tokenizerRelease();
@@ -4024,7 +4085,13 @@
         }
         if (c.tag === 'layout') f.kind = 'layout';
         if (c.kind !== 'text') f.kind = 'image';
-        if (c.look === 'color') f.color = true;
+        if (c.look === 'color') {
+          f.color = true;
+          if (PC.DEBUG_COLORONLY === true && c.colorDebug) {
+            const anchor = a.box && d.colorGeometry ? d.colorGeometry(a.box) : null;
+            f.debugColorOnly = { ...c.colorDebug, anchor };
+          }
+        }
         if (d.kind === 'scan') f.scan = true;
       }
       const done = new Set(d.an.filter(a => a.hit.length).map(a => a.stroke)), f0 = F.length;
@@ -4147,6 +4214,9 @@
         G.at('final', `旧版の表示用の画像を作成（${k + 1}/${want.length}）`, fin + (1 - fin) * k / Math.max(1, nOld));
         oldPages[p] = await toThumb(await PC.renderPage(opts.oldDoc, p, PC.DPI, !!(AR && AR.showOld.has(p))));
       }
+    }
+    if (PC.DEBUG_COLORONLY === true) for (const f of F) if (f.debugColorOnly) {
+      console.log('DEBUG_COLORONLY ' + JSON.stringify({ id: f.id, page: f.page, ...f.debugColorOnly }));
     }
     return { findings: F, pages, oldPages, rules: rules.filter(r => r.check === '未統一').map(r => ({ frm: shown(r), to: r.to, how: r.how })), warn };
   };

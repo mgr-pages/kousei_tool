@@ -49,6 +49,10 @@ async function main() {
   const outside = (await run(null, 'outside-new', 'outside-old')).filter(x => x.cat === 'C2' && x.nbox);
   const overlapping = await run('sticky-overlap', 'sticky-plain');
   const separate = await run('sticky-apart', 'sticky-plain');
+  const imageNotes = {};
+  for (const name of ['same', 'wider']) {
+    imageNotes[name] = (await run('picture-original', 'picture-' + name)).map(f => [f.cat, f.note]);
+  }
   const sticky = f => f.note?.includes('Independent instruction');
   assert.deepEqual({
     trim: trim.map(x => !!x.outTrim),
@@ -56,11 +60,13 @@ async function main() {
     overlapping: overlapping.filter(sticky).length,
     apart: separate.filter(sticky).length,
     appearance,
+    imageNotes,
   }, {
     trim: [false],
     outside: [true],
     overlapping: 1,
     apart: 1,
+    imageNotes: { same: [['B', 'Check the event guide']], wider: [['B', 'Check the event guide']] },
     appearance: {
       same: [],
       color: ['注釈（四角）の変更（色）'],

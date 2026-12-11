@@ -463,6 +463,82 @@ PC.prng = seed => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
+// 年の指定がなければ、うるう年でも存在しない月日だけを無効とする。
+PC.calendarDate = (year, month, day) => {
+  if (month < 1 || month > 12) return null;
+  const date = new Date(0);
+  date.setUTCFullYear(year ?? 2000, month - 1, day);
+  return date.getUTCMonth() === month - 1 ? date : null;
+};
+
+// 日付や「年」の付いた表記から年を拾う。4桁の商品番号や金額は年に含めない。
+PC.dateYears = text => {
+  const s = text.normalize('NFKC');
+  const years = new Set();
+  for (const m of s.matchAll(/(?<!\d)(\d{4})(?:[ \t]*年(?!度)|[./-]\d{1,2}[./-]\d{1,2}(?!\d))|令和[ \t]*(元|\d{1,2})[ \t]*年(?!度)/g)) {
+    years.add(m[1] ? +m[1] : 2018 + (m[2] === '元' ? 1 : +m[2]));
+  }
+  const month = String.raw`(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?`;
+  const day = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+  const re = new RegExp(String.raw`\b(?:${month}[ \t]*${day}|${day}[ \t]*${month}),?[ \t]*(\d{4})\b|\b(?:in|year)[ \t]+(\d{4})\b|^[ \t]*((?:19|20|21)\d{2})[ \t]*$`, 'gi');
+  for (const m of s.matchAll(re)) years.add(+(m[1] || m[2] || m[3]));
+  return years;
+};
+
+// 見出しが一つあり、各行がその下の同じ位置から始まるページは一つの欄として扱う。
+PC.singleDateColumn = items => {
+  if (items.length < 2 || items.some(it => it.vert)) return false;
+  const [heading, ...rows] = items, x = rows[0].box[0];
+  return rows.every((row, i) => {
+    if (row.size >= heading.size) return false;
+    const prev = i ? rows[i - 1] : heading;
+    if (i && PC.sameTextLine(prev, row)) return row.box[0] - prev.box[2] <= 1.5 * row.size;
+    return Math.abs(row.box[0] - x) <= row.size && row.box[1] >= prev.box[3];
+  });
+};
+
+// 同じまとまりの明記年を優先し、該当する欄、文書全体の順に調べる。
+PC.dateYearContext = blocks => {
+  const local = blocks.map(b => PC.dateYears(b.t));
+  const all = new Set(), columns = new Map();
+  blocks.forEach(({ column }, i) => {
+    for (const year of local[i]) {
+      all.add(year);
+      if (column == null) continue;
+      if (!columns.has(column)) columns.set(column, new Set());
+      columns.get(column).add(year);
+    }
+  });
+  return local.map((years, i) => {
+    const candidates = years.size ? years : columns.get(blocks[i].column) ?? all;
+    return candidates.size === 1 ? candidates.values().next().value : null;
+  });
+};
+
+PC.dateRange = (left, right, separator, context) => {
+  if (!left || !/^[ \t]*(?:[〜～~–—-]|to)[ \t]*$/i.test(separator)) return false;
+  const rolls = right.mo < left.mo;
+  if (rolls && left.y === null && right.y === null) left.y = context;
+  if (left.y !== null && right.y === null) right.y = left.y + Number(rolls);
+  if (right.y !== null && left.y === null) left.y = right.y - Number(rolls);
+  return rolls;
+};
+
+// 曜日がない日付は、年が決まらなければ年月に依存しない範囲で検証する。
+PC.checkCalendar = (year, month, day, weekday, rolls) => {
+  const assumed = year === null && weekday >= 0;
+  const y = assumed ? new Date().getFullYear() : year;
+  const date = PC.calendarDate(y, month, day);
+  const actual = date?.getUTCDay();
+  const next = assumed && actual !== weekday && PC.calendarDate(y + 1, month, day)?.getUTCDay() === weekday;
+  return {
+    y, date, actual,
+    prefix: assumed ? `（年の書いていない日付は${y}年として計算）` : '',
+    suffix: next ? `（翌年の${y + 1}年なら記載の曜日と一致します。年またぎの可能性を確認してください）`
+      : rolls ? '（年をまたぐ範囲の可能性があるため、年を確認してください）' : '',
+  };
+};
+
 PC.median = a => {
   if (!a.length) return NaN;
   const s = [...a].sort((x, y) => x - y), m = s.length >> 1;
@@ -1374,6 +1450,29 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return -1;
   }
+  const pdfSpace = b => b === 0 || b === 9 || b === 10 || b === 12 || b === 13 || b === 32;
+  const digit = b => b >= 48 && b <= 57;
+  function precedingObject(u, from) {
+    // ページ辞書の長さに上限を置かず、オブジェクトの境界までバイト列をさかのぼる。
+    for (let i = u.lastIndexOf(111, from - 3); i >= 0; i = i ? u.lastIndexOf(111, i - 1) : -1) {
+      if (u[i + 1] !== 98 || u[i + 2] !== 106) continue;   // obj
+      if (u[i - 3] === 101 && u[i - 2] === 110 && u[i - 1] === 100) return null;   // endobj
+      if (!pdfSpace(u[i - 1])) continue;
+      let j = i - 1;
+      while (pdfSpace(u[j])) j--;
+      const genEnd = j + 1;
+      while (digit(u[j])) j--;
+      const genStart = j + 1;
+      if (genStart === genEnd || !pdfSpace(u[j])) continue;
+      while (pdfSpace(u[j])) j--;
+      const numEnd = j + 1;
+      while (digit(u[j])) j--;
+      const numStart = j + 1;
+      if (numStart === numEnd || (j >= 0 && !pdfSpace(u[j]))) continue;
+      return [numStart, latin1(u.subarray(numStart, numEnd)) + ' ' + latin1(u.subarray(genStart, genEnd))];
+    }
+    return null;
+  }
   const BOX_VALUE = /^(?:\[\s*([-+\d.\s]+)\]|(\d+)\s+(\d+)\s+R\b)/;
   function boxValue(t) {
     const m = BOX_VALUE.exec(t.trim());
@@ -1396,9 +1495,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (const name of ['/TrimBox', '/BleedBox']) {
       const pat = bytesOf(name);
       for (let i = findBytes(u, pat, 0); i >= 0; i = findBytes(u, pat, i + pat.length)) {
-        const w0 = Math.max(0, i - 4096), w = latin1(u.subarray(w0, i)); let h = null;
-        for (const x of w.matchAll(/(\d+)\s+(\d+)\s+obj\b/g)) h = x;
-        if (h && w.indexOf('endobj', h.index) < 0) heads.set(w0 + h.index, h[1] + ' ' + h[2]);
+        const h = i >= 3 && precedingObject(u, i);
+        if (h) heads.set(...h);
       }
     }
     for (const [p, num] of heads) { const e = findBytes(u, bytesOf('endobj'), p); readBoxes(latin1(u.subarray(p, e < 0 ? Math.min(u.length, p + 4096) : e)), num, out); }
@@ -1932,7 +2030,13 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (tag === 'replace' && i2 - i1 === j2 - j1) {
         let same = true;
         for (let k = 0; k < i2 - i1 && same; k++) same = cb.shapeSame(oids[i1 + k], nids[j1 + k]);
-        if (same) { let mx = 0; for (let k = 0; k < i2 - i1; k++) mx = Math.max(mx, cb.colorDiff(oids[i1 + k], nids[j1 + k])); c.look = mx > 40 ? 'color' : 'same_look'; }
+        if (same) {
+          let mx = 0;
+          for (let k = 0; k < i2 - i1; k++) mx = Math.max(mx, cb.colorDiff(oids[i1 + k], nids[j1 + k]));
+          const threshold = 40;
+          c.look = mx > threshold ? 'color' : 'same_look';
+          if (PC.DEBUG_COLORONLY === true && c.look === 'color') c.colorDebug = { glyphDelta: mx, glyphThreshold: threshold };
+        }
       }
       out.push(c);
     }
@@ -3269,29 +3373,62 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
   // ---- ページに置かれた画像の範囲(pt): 描画命令をたどり、画像が描かれる単位正方形を写す ----
   const imageBoxes = new WeakMap();
-  PC.imageBoxes = async (doc, pno) => {
+  PC.imageBoxes = async (doc, pno, stats) => {
     const page = await doc.getPage(pno + 1);
-    if (!imageBoxes.has(page)) imageBoxes.set(page, readImageBoxes(page));
-    return imageBoxes.get(page);
+    let cached = imageBoxes.get(page);
+    if (!cached || (stats && !cached.stats)) {
+      const data = stats ? { operators: 0, batched: 0 } : null;
+      cached = { stats: data, boxes: readImageBoxes(page, data) };
+      imageBoxes.set(page, cached);
+    }
+    const boxes = await cached.boxes;
+    if (stats) Object.assign(stats, cached.stats, { boxes: boxes.length });
+    return boxes;
   };
-  async function readImageBoxes(page) {
+  async function readImageBoxes(page, stats) {
     const vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList(), O = pdfjsLib.OPS;
     const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
-    const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject].filter(x => x !== undefined));
+    const IMG = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject, O.paintSolidColorImageMask].filter(x => x !== undefined));
+    const grouped = stats && new Set([O.paintImageXObjectRepeat, O.paintImageMaskXObjectRepeat,
+      O.paintInlineImageXObjectGroup, O.paintImageMaskXObjectGroup].filter(x => x !== undefined));
     const out = [], stack = [];
     let m = [1, 0, 0, 1, 0, 0];
+    const add = ([a, b, c, d, e, f]) => {
+      const p = vp.convertToViewportPoint(e, f);
+      const q = vp.convertToViewportPoint(a + e, b + f);
+      const r = vp.convertToViewportPoint(c + e, d + f);
+      const s = vp.convertToViewportPoint(a + c + e, b + d + f);
+      const box = [
+        Math.max(0, Math.min(p[0], q[0], r[0], s[0])),
+        Math.max(0, Math.min(p[1], q[1], r[1], s[1])),
+        Math.min(vp.width, Math.max(p[0], q[0], r[0], s[0])),
+        Math.min(vp.height, Math.max(p[1], q[1], r[1], s[1])),
+      ];
+      if (box[2] - box[0] > 4 && box[3] - box[1] > 4) out.push(box);
+    };
+    const repeat = (a, b, c, d, positions) => {
+      for (let j = 0; j < positions.length; j += 2) add(mul(m, [a, b, c, d, positions[j], positions[j + 1]]));
+    };
     for (let k = 0; k < ol.fnArray.length; k++) {
       const fn = ol.fnArray[k], args = ol.argsArray[k];
+      if (stats && grouped.has(fn)) { stats.batched++; stats.operators++; }
+      else if (stats && IMG.has(fn)) stats.operators++;
       if (fn === O.save) stack.push(m);
       else if (fn === O.restore) m = stack.pop() || [1, 0, 0, 1, 0, 0];
       else if (fn === O.transform) m = mul(m, args);
       else if (fn === O.paintFormXObjectBegin) { stack.push(m); if (args && args[0]) m = mul(m, args[0]); }
       else if (fn === O.paintFormXObjectEnd) m = stack.pop() || [1, 0, 0, 1, 0, 0];
-      else if (IMG.has(fn)) {
-        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => vp.convertToViewportPoint(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
-        const b = [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
-        const c = [Math.max(0, b[0]), Math.max(0, b[1]), Math.min(vp.width, b[2]), Math.min(vp.height, b[3])];
-        if (c[2] - c[0] > 4 && c[3] - c[1] > 4) out.push(c);
+      else if (IMG.has(fn)) add(m);
+      // PDF.js は複数の画像描画を一命令にまとめる。各画像の変換を現在の座標変換に重ねる。
+      else if (fn === O.paintImageXObjectRepeat) {
+        const [, sx, sy, positions] = args;
+        repeat(sx, 0, 0, sy, positions);
+      } else if (fn === O.paintImageMaskXObjectRepeat) {
+        const [, a, b, c, d, positions] = args;
+        repeat(a, b, c, d, positions);
+      } else if (fn === O.paintInlineImageXObjectGroup || fn === O.paintImageMaskXObjectGroup) {
+        const images = args[fn === O.paintInlineImageXObjectGroup ? 1 : 0];
+        for (const image of images) add(mul(m, image.transform));
       }
     }
     page.cleanup();   // 描画の命令を読むときに展開した画像などを手放す(画像の多いページで、照合中のメモリが上限の目安を超えないように)
@@ -4473,11 +4610,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
   // ---- ページの端の切れ端 ----
   //   ページの外枠をまたぐ文字(ページの端で切れている)、仕上がりの外(断裁で落ちる所)にある文字、仕上がり線をまたぐ文字(断裁で切れる)を挙げる
-  //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字か、ほかのページの同じ高さに同じ形の文字があるもの)は除く
+  //   仕上がりの外の文字のうち、印刷用の情報(ファイル名・日時など。決まった形の文字や同じ行に並ぶ字)は除く
   //   切れ端と仕上がりの外の文字は、ほかのチェック(かっこの対応など)では読まない
   const inside = (b, r, m) => b[0] >= r[0] - m && b[1] >= r[1] - m && b[2] <= r[2] + m && b[3] <= r[3] + m;
   const apart = (b, r) => PC.outsideTrim(r, b);
-  const SLUG = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b|\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}|\d{1,2}:\d{2}/i;
+  const SLUG_FILE = /\.(indd|idml|ai|eps|psd|pdf|qxd|qxp)\b/i;
+  // 日付や時刻は本文にも現れる。欄外の項目全体がタイムスタンプの形なら印刷用とみなす。
+  const STAMP_DATE = String.raw`\d{4}\s*[\/.\-年]\s*\d{1,2}\s*[\/.\-月]\s*\d{1,2}日?`;
+  const STAMP_TIME = String.raw`\d{1,2}:\d{2}(?::\d{2})?`;
+  const SLUG_STAMP = new RegExp(String.raw`^\s*${STAMP_DATE}\s+${STAMP_TIME}\s*$`);
+  const SLUG_DATE = new RegExp(String.raw`^\s*${STAMP_DATE}\s*$`);
+  const SLUG_TIME = new RegExp(String.raw`^\s*${STAMP_TIME}\s*$`);
   const EDGE = { cut: 'ページの端で文字が切れています（データの切れ端が残っていないか確認してください）', out: '仕上がりの外に文字があります（断裁で落ちます。データの切れ端が残っていないか確認してください）', trim: '仕上がり線にかかって、文字が断裁で切れます' };
   function edges(pages) {
     const cls = pages.map(({ B }) => B.items.map(it => {
@@ -4489,14 +4632,22 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (apart(b, B.trim)) return 'out';
       return inside(b, B.trim, m) ? null : 'trim';
     }));
-    const key = it => it.s.replace(/\s/g, '').replace(/\d+/g, '9'), cy = b => (b[1] + b[3]) / 2;
+    const cy = b => (b[1] + b[3]) / 2;
     //   決まった形の印刷用の情報と同じ行に並ぶ字(「ファイル名.indd   3   日付   時刻」のページ番号など)も、印刷用の情報とする
-    const fixed = pages.map(({ B }, n) => B.items.map((it, k) => cls[n][k] === 'out' && SLUG.test(it.s)));
     const sameLine = (a, b) => { const h = Math.max(a[3] - a[1], b[3] - b[1], 1); return Math.abs(cy(a) - cy(b)) < 0.5 * h && PC.gap(a, b) < 8 * h; };
+    const fixed = pages.map(({ B }, n) => {
+      const flags = B.items.map((it, k) => cls[n][k] === 'out' && (SLUG_FILE.test(it.s) || SLUG_STAMP.test(it.s)));
+      // PDFの文字抽出で日付と時刻が分かれた場合は、同じ行で続く2項目をタイムスタンプとして扱う。
+      B.items.forEach((a, k) => {
+        const b = B.items[k + 1];
+        if (cls[n][k] === 'out' && cls[n][k + 1] === 'out' && SLUG_DATE.test(a.s) && SLUG_TIME.test(b.s)
+            && a.box[2] <= b.box[0] && sameLine(a.box, b.box)) flags[k] = flags[k + 1] = true;
+      });
+      return flags;
+    });
     const slug = (n, k) => {
-      const it = pages[n].B.items[k];
-      if (fixed[n][k] || pages[n].B.items.some((o, j) => fixed[n][j] && sameLine(o.box, it.box))) return true;
-      return pages.some(({ B }, m) => m !== n && B.items.some((o, j) => cls[m][j] === 'out' && key(o) === key(it) && Math.abs(cy(o.box) - cy(it.box)) < 3));
+      const { items } = pages[n].B;
+      return fixed[n][k] || items.some((o, j) => fixed[n][j] && sameLine(o.box, items[k].box));
     };
     const found = [], skip = pages.map(() => new Set());
     pages.forEach(({ q, B }, n) => {
@@ -4529,34 +4680,48 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   }
 
   // ---- 日付と曜日 ----
-  //   年がない日付は、成果物にいちばん多く出てくる年(なければ今年と来年のどちらでも合わないとき)で調べる。「〜22日（月）」のように月がない日付は前の日付の月
+  // 月の省略は、範囲記号で直接つながる前の日付から補う。
   function dates(pages) {
-    const years = new Map();
-    for (const { s } of pages) for (const m of nfkc(s).matchAll(/(\d{4})年|令和(\d{1,2}|元)年/g)) { const y = m[1] ? +m[1] : 2018 + (m[2] === '元' ? 1 : +m[2]); if (y > 1900 && y < 2200) years.set(y, (years.get(y) || 0) + 1); }
-    const yDoc = [...years].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0];
-    const now = new Date().getFullYear(), yGuess = yDoc ? [yDoc[0]] : [now, now + 1];
     const out = [];
-    for (const pg of pages) {
-      const t = nfkc(pg.s);
-      let lastY = null, lastM = null;
-      const W = '[(]([日月火水木金土])(?:曜日?)?(?:[・･/][祝休]日?)?[)]';
-      const re = new RegExp(`(?:(\\d{4})年|令和(\\d{1,2}|元)年)?\\s*(?:(\\d{1,2})月)?(\\d{1,2})日\\s*${W}|(?:(\\d{4})[./])?(\\d{1,2})[./](\\d{1,2})\\s*${W}`, 'g');
+    const W = '[(]([日月火水木金土])(?:曜日?)?(?:[・･/][祝休]日?)?[)]';
+    const re = new RegExp(`(?<!\\d)(?:(\\d{4})年|令和(\\d{1,2}|元)年)?\\s*(?:(\\d{1,2})月)?(\\d{1,2})日(?:\\s*${W})?|(?<![\\d./])(?:(\\d{4})[./])?(\\d{1,2})[./](\\d{1,2})\\s*${W}`, 'g');
+    const blocks = pages.flatMap(pg => {
+      let start = 0;
+      const column = PC.singleDateColumn(pg.B.items) ? pg : null;
+      return nfkc(pg.s).split('\u0000').map(t => {
+        const block = { pg, start, t, column };
+        start += t.length + 1;
+        return block;
+      });
+    });
+    const context = PC.dateYearContext(blocks);
+    blocks.forEach(({ pg, start, t }, block) => {
+      const entries = [];
+      let prev = null;
       for (const m of t.matchAll(re)) {
-        let y, mo, d, w;
-        if (m[4]) { y = m[1] ? +m[1] : m[2] ? 2018 + (m[2] === '元' ? 1 : +m[2]) : null; mo = m[3] ? +m[3] : lastM; d = +m[4]; w = m[5]; }
-        else { y = m[6] ? +m[6] : null; mo = +m[7]; d = +m[8]; w = m[9]; }
-        if (!mo || mo > 12 || d < 1 || d > 31) continue;
-        if (y) lastY = y;
-        lastM = mo;
-        const ys = y ? [y] : lastY ? [lastY] : yGuess;
-        const ok = ys.some(yy => { const dt = new Date(Date.UTC(yy, mo - 1, d)); return dt.getUTCMonth() === mo - 1 && WD[dt.getUTCDay()] === w; });
-        if (ok) continue;
-        const yy = ys[0], dt = new Date(Date.UTC(yy, mo - 1, d));
-        if (dt.getUTCMonth() !== mo - 1) { out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: `${mo}月${d}日という日付はありません` }); continue; }
-        const real = WD[dt.getUTCDay()], wi = m.index + m[0].lastIndexOf(w);
-        out.push({ pg, i: wi, n: 1, kind: 'date', level: 'need', want: real, msg: `${y || lastY ? '' : '（年の書いていない日付は' + yy + '年として計算）'}${yy}年${mo}月${d}日は${real}曜日です` });
+        const y = m[1] || m[6] ? +(m[1] || m[6]) : m[2] ? 2018 + (m[2] === '元' ? 1 : +m[2]) : null;
+        const entry = { m, y, mo: m[3] || m[7] ? +(m[3] || m[7]) : null, d: +(m[4] || m[8]), w: m[5] || m[9] };
+        const separator = prev ? t.slice(prev.m.index + prev.m[0].length, m.index) : '';
+        if (entry.mo === null && /^[ \t]*[〜～~–—-][ \t]*$/.test(separator)) entry.mo = prev.mo;
+        entry.rolls = entry.mo !== null && PC.dateRange(prev, entry, separator, context[block]);
+        prev = entry.mo === null ? null : entry;
+        if (prev) entries.push(entry);
       }
-    }
+      for (const { m, y, mo, d, w, rolls } of entries) {
+        const check = PC.checkCalendar(y ?? context[block], mo, d, WD.indexOf(w), rolls);
+        const { prefix, suffix } = check;
+        const i = start + m.index;
+        if (!check.date) {
+          const invalid = mo < 1 || mo > 12 ? `${mo}月という月はありません` : `${mo}月${d}日という日付はありません`;
+          out.push({ pg, i, n: m[0].length, kind: 'date', level: 'need', want: '', msg: prefix + invalid + suffix });
+          continue;
+        }
+        const real = WD[check.actual];
+        if (!w || real === w) continue;
+        const wi = i + m[0].lastIndexOf(w);
+        out.push({ pg, i: wi, n: 1, kind: 'date', level: 'need', want: real, msg: `${prefix}${check.y}年${mo}月${d}日は${real}曜日です${suffix}` });
+      }
+    });
     return out;
   }
 
@@ -4873,18 +5038,6 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return out;
   }
 
-  // ---- 曜日のない日付で、存在しない日付(「2月30日」「4月31日」) ----
-  function badDates(pages) {
-    const out = [];
-    for (const pg of pages) for (const m of nfkc(pg.s).matchAll(/(?:(\d{4})年\s*)?(?<!\d)(\d{1,2})月(\d{1,2})日(?!\s*[(（][日月火水木金土])/g)) {
-      const y = m[1] ? +m[1] : 2024, mo = +m[2], d = +m[3];   // 年がなければ、うるう年として2月29日を認める
-      if (mo < 1 || mo > 12) { out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: `${mo}月という月はありません` }); continue; }
-      const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-      if (d < 1 || d > last) out.push({ pg, i: m.index, n: m[0].length, kind: 'date', level: 'need', want: '', msg: `${mo}月${d}日という日付はありません${m[1] ? `（${y}年）` : ''}` });
-    }
-    return out;
-  }
-
   // ---- 表記ゆれ(成果物全体で、同じ語の書き方が混ざっているもの) ----
   //   送りがなを省いた書き方(「申込」など)は、うしろに漢字が続くとき(「申込書」「取扱店」など、複合語の決まった書き方)は数えない
   const YURE = [
@@ -5093,7 +5246,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   PC.jcheck = (pages, tk, pname) => {
     const E = edges(pages), P = pages.map(({ q, B }, n) => ({ q, B, ...textOf(B, E.skip[n]) }));
     const M2 = tk ? morph(P, tk) : P.flatMap(pg => [...pg.s.matchAll(RANUKI)].map(m => ({ pg, i: m.index, n: m[0].length, kind: 'ranuki', level: 'check', want: m[0].replace(/れ(る|ます|ません|ない|た|て)$/, 'られ$1'), msg: 'ら抜き言葉の可能性があります（「〜られる」）' })));
-    let raw = [...dates(P), ...badDates(P), ...P.flatMap(parens), ...P.flatMap(pg => rules(pg, tk)), ...M2, ...(tk && PC.jgram ? PC.jgram(P) : []), ...P.flatMap(numbers), ...yure(P), ...(tk ? yureDict(P, tk) : []), ...mixes(P), ...prices(P, pname), ...noteRefs(P)];
+    let raw = [...dates(P), ...P.flatMap(parens), ...P.flatMap(pg => rules(pg, tk)), ...M2, ...(tk && PC.jgram ? PC.jgram(P) : []), ...P.flatMap(numbers), ...yure(P), ...(tk ? yureDict(P, tk) : []), ...mixes(P), ...prices(P, pname), ...noteRefs(P)];
     // 同じ所の同じ種類の項目は1つにする(決まった言い方の一覧と辞書の両方で見つかったもの)
     raw = raw.filter((r, k) => r.multi || !raw.some((o, j) => j < k && !o.multi && o.pg === r.pg && o.kind === r.kind && o.i < r.i + r.n && r.i < o.i + o.n));
     const out = [...E.found, ...(PC.echeck ? PC.echeck(P, E.skip) : [])];   // 英語(echeck.js)
@@ -5265,6 +5418,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 (function () {
   let WORDS = null;
   const words = () => WORDS || (WORDS = new Set(((document.getElementById('en-words') || {}).textContent || '').split('\n').filter(Boolean)));
+  PC.englishDictionaryAvailable = () => words().size > 0;
 
   // 英語を読むための文字列。文字データからは空白を除いてあるため、元の空白(sp)・字の間のすきま・行の変わり目から語の切れ目を戻す
   //   行末のハイフンで切れた語(「collec-」「tion」)はつなぐ。at: 文字列の位置 → 文字の番号(戻した空白は -1)
@@ -5317,7 +5471,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const MONS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const WD = '(Sunday|Sun|Monday|Mon|Tuesday|Tues|Tue|Wednesday|Wed|Thursday|Thurs|Thur|Thu|Friday|Fri|Saturday|Sat)\\.?';
   const MO = '(January|Jan|February|Feb|March|Mar|April|Apr|May|June|Jun|July|Jul|August|Aug|September|Sept|Sep|October|Oct|November|Nov|December|Dec)\\.?';
-  const DAY = '(\\d{1,2})(?:st|nd|rd|th)?', YEAR = '(?:,?\\s+(\\d{4}))?';
+  const DAY = '(\\d{1,2})(?:st|nd|rd|th)?', YEAR = '(?:,?[ \\t]+(\\d{4}))?';
   const wdOf = w => WDS.findIndex(x => x.toLowerCase().startsWith(w.toLowerCase().slice(0, 3))), moOf = m => MONS.findIndex(x => x.toLowerCase().startsWith(m.toLowerCase().slice(0, 3)));
   //   書いた形にそろえた曜日(「Mon」→「Tue」、「Monday」→「Tuesday」)
   const styleWd = (w, k) => { const f = WDS[k]; return w.length <= 4 ? (w.length === 4 && /^Tu|^Th/.test(f) ? f.slice(0, 4) : f.slice(0, 3)) : f; };
@@ -5335,22 +5489,28 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
   // P: [{ q, B }]、skip: ページごとの読まないまとまり(ページの端の切れ端など)の番号 → 項目 [{ q, box, kind, level, show, want, msg, ctx }]
   PC.echeck = (P, skip) => {
-    if (!words().size) return [];
+    const canSpell = PC.englishDictionaryAvailable();
     const out = [], views = P.map(({ B }, n) => englishText(B, skip[n]));
     const push = (n, i, len, kind, level, want, msg) => {
       const { s, at } = views[n], js = at.slice(i, i + len).filter(j => j >= 0);
       if (!js.length) return;
       out.push({ q: P[n].q, box: PC.union(js.map(j => P[n].B.chars[j].box)), kind, level, show: s.substr(i, len), want, msg, ctx: [s.slice(Math.max(0, i - 12), i).replace(/^.*\n/s, ''), s.slice(i + len, i + len + 12).replace(/\n.*$/s, '')] });
     };
+    const blocks = views.flatMap(({ s }, n) => {
+      let start = 0;
+      const column = PC.singleDateColumn(P[n].B.items) ? P[n] : null;
+      return s.split('\n').map(t => {
+        const block = { n, start, t, column };
+        start += t.length + 1;
+        return block;
+      });
+    });
+    const context = PC.dateYearContext(blocks);
     const suggestions = new Map();
-    // 年(年の書いていない英語の日付は、成果物にいちばん多く出てくる年で計算する)
-    const years = new Map(); views.forEach(v => { for (const m of v.s.matchAll(/(?<!\d)(19|20)\d{2}(?!\d)/g)) years.set(+m[0], (years.get(+m[0]) || 0) + 1); });
-    const yDoc = [...years].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0], now = new Date().getFullYear();
-
     views.forEach(({ s }, n) => {
       // 辞書にない語(つづりの誤り?)。ハイフンでつないだ語は分けて調べる。2字以下・大文字だけの5字以下(略語)・途中に大文字がある語(商品名)・数字に続く語(品番)、
       //   カタカナの読みや®・™が付いた語(名前)、大文字で始まるローマ字の語(日本の固有名詞)は見ない
-      for (const m of s.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*/g)) {
+      for (const m of (canSpell ? s.matchAll(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*/g) : [])) {
         const prev = s[m.index - 1] || '', next = s[m.index + m[0].length] || '';
         if (/[0-9_#@&]/.test(prev) || /[0-9_@]/.test(next) || (prev === '-' && /\d/.test(s[m.index - 2] || '')) || (next === '-' && /\d/.test(s[m.index + m[0].length + 1] || ''))) continue;
         // 名前の印: すぐあとにカタカナの読みのかっこ(「Lumora（ルモラ）」)、または ®・™ が付いている
@@ -5384,28 +5544,40 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const art = an ? 'a' : 'an', Art = /^A/.test(m[1]) ? art[0].toUpperCase() + art.slice(1) : art;   // 文の始めは大文字のまま
         if (an !== v) push(n, m.index, m[0].length, 'article', 'check', Art + ' ' + w, `「${w}」の前の冠詞は「${an ? 'a' : 'an'}」ではないか確認してください`);
       }
-      // 日付と曜日(「Monday, October 26, 2027」「Oct. 26 (Mon)」「Monday 26 October」)・存在しない日付
-      const RES = [[new RegExp(`\\b${WD},?\\s+${MO}\\s+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
-        [new RegExp(`\\b${MO}\\s+${DAY}${YEAR}\\s*[,(（]?\\s*${WD}\\s*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
-        [new RegExp(`\\b${WD},?\\s+${DAY}\\s+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
-      const seen = [], inSeen = i => seen.some(([a, b]) => a <= i && i < b);
-      for (const [re, get] of RES) for (const m of s.matchAll(re)) {
-        if (inSeen(m.index)) continue; seen.push([m.index, m.index + m[0].length]);
-        const g = get(m), mo = moOf(g.mo), d = +g.d, wd = wdOf(g.w);
-        if (mo < 0 || wd < 0) continue;
-        const ys = g.y ? [+g.y] : yDoc ? [yDoc[0]] : [now, now + 1];
-        const dt = y => new Date(Date.UTC(y, mo, d));
-        if (dt(ys[0]).getUTCMonth() !== mo) { push(n, m.index, m[0].length, 'date', 'need', '', `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`); continue; }
-        if (ys.some(y => dt(y).getUTCDay() === wd)) continue;
-        const y = ys[0], real = dt(y).getUTCDay();
-        push(n, m.index + g.wi, g.w.length, 'date', 'need', styleWd(g.w, real), `${g.y ? '' : `（年の書いていない日付は${y}年として計算）`}${y}年${mo + 1}月${d}日は${JWD[real]}曜日（${WDS[real]}）です`);
+    });
+    // 日付と曜日(「Monday, October 26, 2027」「Oct. 26 (Mon)」「Monday 26 October」)・存在しない日付
+    const RES = [[new RegExp(`\\b${WD},?[ \\t]+${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => ({ w: m[1], mo: m[2], d: m[3], y: m[4], wi: m[0].indexOf(m[1]) })],
+        [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}[ \\t]*[,(（]?[ \\t]*${WD}[ \\t]*[)）]?`, 'gi'), m => ({ w: m[4], mo: m[1], d: m[2], y: m[3], wi: m[0].lastIndexOf(m[4]) })],
+        [new RegExp(`\\b${WD},?[ \\t]+${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => ({ w: m[1], d: m[2], mo: m[3], y: m[4], wi: m[0].indexOf(m[1]) })]];
+    const dates = [
+      [new RegExp(`\\b${MO}[ \\t]+${DAY}${YEAR}\\b`, 'gi'), m => ({ mo: m[1], d: m[2], y: m[3] })],
+      [new RegExp(`\\b${DAY}[ \\t]+${MO}${YEAR}\\b`, 'gi'), m => ({ mo: m[2], d: m[1], y: m[3] })],
+    ];
+    blocks.forEach(({ n, start, t }, block) => {
+      const entries = [];
+      for (const [re, get] of [...RES, ...dates]) for (const m of t.matchAll(re)) {
+        if (entries.some(e => m.index < e.end && e.m.index < m.index + m[0].length)) continue;
+        const g = get(m);
+        entries.push({ ...g, m, end: m.index + m[0].trimEnd().length, mo: moOf(g.mo) + 1,
+          d: +g.d, y: g.y === undefined ? null : +g.y });
       }
-      // 曜日のない存在しない日付(「February 30」「30 February」)
-      for (const m of s.matchAll(new RegExp(`\\b${MO}\\s+${DAY}\\b(?!\\s*[,(（]?\\s*${WD})|\\b${DAY}\\s+${MO}`, 'gi'))) {
-        const mo = moOf(m[1] || m[4]), d = +(m[2] || m[3]);
-        if (mo < 0 || !d || inSeen(m.index)) continue;
-        // 年がないので、うるう年として2月29日を認める
-        if (new Date(Date.UTC(2024, mo, d)).getUTCMonth() !== mo) push(n, m.index, m[0].length, 'date', 'need', '', `${MONS[mo]} ${d}（${mo + 1}月${d}日）という日付はありません`);
+      entries.sort((a, b) => a.m.index - b.m.index);
+      entries.forEach((entry, i) => {
+        const prev = entries[i - 1];
+        entry.rolls = PC.dateRange(prev, entry, prev && t.slice(prev.end, entry.m.index), context[block]);
+      });
+      for (const { m, mo, d, w, wi, y, rolls } of entries) {
+        const wd = w ? wdOf(w) : -1;
+        const check = PC.checkCalendar(y ?? context[block], mo, d, wd, rolls);
+        const { prefix, suffix, actual } = check;
+        const i = start + m.index;
+        if (!check.date) {
+          push(n, i, m[0].length, 'date', 'need', '',
+            `${prefix}${MONS[mo - 1]} ${d}（${mo}月${d}日）という日付はありません${suffix}`);
+        } else if (wd >= 0 && actual !== wd) {
+          push(n, i + wi, w.length, 'date', 'need', styleWd(w, actual),
+            `${prefix}${check.y}年${mo}月${d}日は${JWD[actual]}曜日（${WDS[actual]}）です${suffix}`);
+        }
       }
     });
     return out;
@@ -6602,13 +6774,20 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // ---- 原稿のPDFのページが、成果物と同じデータから書き出したものか(紙のスキャンでないか)を、描画を比べて測る ----
   //   注釈を消した原稿のページと成果物のページを、同じ解像度(50dpi)でそのまま描いて重ね、インクのある画素(どちらかが白でない)の
   //   半分以上が同じ色(差 8 以内)なら、同じデータから書き出したもの。紙のスキャンは、位置・にじみ・紙の色がそろわないので、ほとんど
-  //   一致しない(テストの紙のスキャン9ページで 0.3〜3%。同じデータから書き出したPDFは 82〜100%)。ページの大きさが違えば測らない(false)
+  //   一致しない(テストの紙のスキャン9ページで 0.3〜3%。同じデータから書き出したPDFは 82〜100%)。
   //   (これまでは「文字データがあるか」「ページを覆う画像があるか」で決めていたため、ページ全体が1枚の画像のPDFは、成果物と
   //   描画がまったく同じでも紙のスキャンとして扱い、描き方の違い(300dpi で描いて縮めたもの と 200dpi の描画)を違いとしていた)
   async function sameSource(doc, i, newDoc, q) {
     const D = 50, A = await PC.renderPage(doc, i, D, false), B = await PC.renderPage(newDoc, q, D, false);
-    if (A.w !== B.w || A.h !== B.h) return false;
-    const a = A.d, b = B.d;
+    const w = Math.max(A.w, B.w), h = Math.max(A.h, B.h);
+    const withMargin = img => {
+      if (img.w === w && img.h === h) return img.d;
+      // 描画の原点は保ち、ページの外を白として比べる。片側の余白に追加された絵も数える。
+      const d = new Uint8ClampedArray(w * h * 4).fill(255);
+      for (let y = 0; y < img.h; y++) d.set(img.d.subarray(y * img.w * 4, (y + 1) * img.w * 4), y * w * 4);
+      return d;
+    };
+    const a = withMargin(A), b = withMargin(B);
     let ink = 0, same = 0;
     for (let j = 0; j < a.length; j += 4) {
       if (a[j] >= 245 && a[j + 1] >= 245 && a[j + 2] >= 245 && b[j] >= 245 && b[j + 1] >= 245 && b[j + 2] >= 245) continue;
@@ -6633,11 +6812,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   }
   // 分割画像の差は、近い画素で色を平均してから見る。
   // 小さな揺れは相殺され、同じ方向に続く色差は残る。
-  function regionColorChanged(A, B, box) {
+  function regionColorChanged(A, B, box, debug) {
     const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
     const x1 = Math.min(A.w, Math.ceil(box[2])), y1 = Math.min(A.h, Math.ceil(box[3]));
-    const step = 5;
-    const radius = 5, columns = Math.ceil((x1 - x0) / step);
+    const step = 5, radius = 5, threshold = 26;
+    const columns = Math.ceil((x1 - x0) / step);
+    if (debug) Object.assign(debug, {
+      threshold, maxDelta: null, changed: false, gridPt: step / PC.S, radiusPt: radius / PC.S,
+      widthPt: Math.max(0, x1 - x0) / PC.S, heightPt: Math.max(0, y1 - y0) / PC.S,
+    });
     let prev = new Uint8Array(Math.max(0, columns));
     for (let y = y0; y < y1; y += step) {
       const row = new Uint8Array(prev.length);
@@ -6651,9 +6834,13 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         const delta = Math.max(Math.abs(r), Math.abs(g), Math.abs(b)) / ((bottom - top) * (right - left));
         const i = (x - x0) / step;
-        if (delta >= 26) {
+        if (debug) debug.maxDelta = Math.max(debug.maxDelta ?? 0, delta);
+        if (delta >= threshold) {
           row[i] = 1;
-          if (prev[i] && i > 0 && row[i - 1] && prev[i - 1]) return true;
+          if (prev[i] && i > 0 && row[i - 1] && prev[i - 1]) {
+            if (debug) debug.changed = true;
+            return true;
+          }
         }
       }
       prev = row;
@@ -6691,8 +6878,24 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         q.obox = union([q.obox, c.obox].filter(Boolean)); q.nbox = union([q.nbox, c.nbox].filter(Boolean));
       } else merged.push(c);
     }
-    const oldPics = (await PC.imageBoxes(doc, i)).map(b => toNew(b.map(v => v * PC.S)));
-    const newPics = (await PC.imageBoxes(nref.doc, nref.q)).map(b => b.map((v, k) => (v - c0[k % 2]) * PC.S));
+    const debugImages = PC.DEBUG_COLORONLY === true ? { old: {}, new: {} } : null;
+    const oldPics = (await PC.imageBoxes(doc, i, debugImages?.old)).map(b => toNew(b.map(v => v * PC.S)));
+    const newPics = (await PC.imageBoxes(nref.doc, nref.q, debugImages?.new)).map(b => b.map((v, k) => (v - c0[k % 2]) * PC.S));
+    const photoGeometry = (b, pics) => {
+      if (!b) return null;
+      let gap = Infinity, overlap = 0, near = 0, touching = 0;
+      for (const p of pics) {
+        const g = PC.gap(b, p);
+        gap = Math.min(gap, g);
+        near += Number(g <= 1);
+        const w = Math.max(0, Math.min(b[2], p[2]) - Math.max(b[0], p[0]));
+        const h = Math.max(0, Math.min(b[3], p[3]) - Math.max(b[1], p[1]));
+        overlap = Math.max(overlap, w * h);
+        touching += Number(g === 0 && (w === 0 || h === 0));
+      }
+      return { gapPt: Number.isFinite(gap) ? gap / PC.S : null, overlapPt2: overlap / PC.S ** 2, touching, near };
+    };
+    const geometry = b => ({ old: photoGeometry(b, oldPics), new: photoGeometry(b, newPics) });
     const inPics = (b, pics) => b && pics.some(p => {
       const [x, y] = PC.center(b);
       return x >= p[0] && x <= p[2] && y >= p[1] && y <= p[3];
@@ -6709,34 +6912,63 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const shapeOnly = merged.filter(c => !c.fromText && !c.txt);
     const photoOverlap = (b, pics) => b && pics.some(p => PC.gap(b, p) <= 1);
     const onPhoto = c => [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) && photoOverlap(b, newPics));
-    // 写真の色が字に混ざる所は、PDFでその字に指定された塗りの色も見る。
-    const paintChange = c => {
-      if (!tx || !c.look || !c.obox || !c.nbox || (c.look === 'color' && !onPhoto(c))) return 0;
+    const paintChars = c => {
       const o = [], n = [];
-      At.chars.forEach((ch, i) => { if (!PC.outside(c.obox, toNew(ch.box.map(v => v * PC.S)))) o.push(i); });
-      Bt.chars.forEach((ch, j) => { if (!PC.outside(c.nbox, ch.box.map((v, k) => (v - c0[k % 2]) * PC.S))) n.push(j); });
+      if (c.obox) At.chars.forEach((ch, i) => { if (!PC.outside(c.obox, toNew(ch.box.map(v => v * PC.S)))) o.push(i); });
+      if (c.nbox) Bt.chars.forEach((ch, j) => { if (!PC.outside(c.nbox, ch.box.map((v, k) => (v - c0[k % 2]) * PC.S))) n.push(j); });
+      return { o, n };
+    };
+    // 写真の色が字に混ざる所は、PDFでその字に指定された塗りの色も見る。
+    const paintChange = (c, chars, debug) => {
+      if (!tx || !c.look || !c.obox || !c.nbox || (c.look === 'color' && !onPhoto(c))) return 0;
+      const { o, n } = chars || paintChars(c);
       if (!o.length || o.length !== n.length) return 0;
       const target = new Set(n);
+      const maxPositionRatio = 0.4;
+      if (debug) Object.assign(debug, { pairedFills: 0, maxPositionDeltaPt: 0, maxPositionRatio });
       let changed = false;
       for (const i of o) {
         const j = tx.links.get(i), a = At.chars[i], b = Bt.chars[j];
         if (!target.has(j) || a.c !== b.c || !(a.fill >= 0 && b.fill >= 0)) return 0;
         const p = toNew(a.box.map(v => v * PC.S));
         const q = b.box.map((v, k) => (v - c0[k % 2]) * PC.S);
-        if (p.some((v, k) => Math.abs(v - q[k]) > 0.4 * (p[3] - p[1]))) return 0;
+        if (debug) {
+          debug.pairedFills++;
+          debug.maxPositionDeltaPt = Math.max(debug.maxPositionDeltaPt, ...p.map((v, k) => Math.abs(v - q[k]) / PC.S));
+        }
+        if (p.some((v, k) => Math.abs(v - q[k]) > maxPositionRatio * (p[3] - p[1]))) return 0;
         changed ||= a.fill !== b.fill;
       }
       return changed ? 1 : -1;
     };
     // 画像の分け方が違うときは、再圧縮や再描画の細かい色の揺れも調べる。
-    const rasterNoise = c => onPhoto(c) && !styleChange(c) &&
-      !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)));
+    const rasterNoise = (c, debug) => onPhoto(c) && !styleChange(c) &&
+      !regionColorChanged(old, nw, union([c.obox, c.nbox].filter(Boolean)), debug ? (debug.raster = {}) : null);
     const sameText = c => tx && c.textSame && !c.look;
+    const debugChars = debugImages ? new Map() : null;
+    if (debugImages) for (const c of merged) if (c.look === 'color' && c.colorDebug) {
+      const bounds = union([c.obox, c.nbox].filter(Boolean));
+      const chars = paintChars(c);
+      debugChars.set(c, chars);
+      Object.assign(c.colorDebug, {
+        images: debugImages, before: geometry(c.obox), after: geometry(c.nbox),
+        photoGapThresholdPt: 1 / PC.S, onPhoto: onPhoto(c), styleNote: styleChange(c), textComparison: !!tx,
+        widthPt: (bounds[2] - bounds[0]) / PC.S, heightPt: (bounds[3] - bounds[1]) / PC.S,
+        pdfFill: {
+          oldChars: chars.o.length, newChars: chars.n.length,
+          oldFillKnown: chars.o.filter(i => At.chars[i].fill >= 0).length,
+          newFillKnown: chars.n.filter(i => Bt.chars[i].fill >= 0).length,
+        },
+        paint: null, raster: null,
+      });
+    }
     const remove = new Set(shapeOnly.filter(c => {
       if (styleChange(c)) return false;
-      const paint = paintChange(c);
+      const debug = c.colorDebug;
+      const paint = paintChange(c, debugChars?.get(c), debug && tx && debug.onPhoto && c.obox && c.nbox ? (debug.paint = {}) : null);
+      if (debug?.paint) debug.paint.result = paint;
       if (paint) return paint < 0;
-      return rasterNoise(c) || sameText(c) || (c.look === 'same_look' && c.before && c.before === c.after && c.obox && c.nbox && ov(c.obox, c.nbox));
+      return rasterNoise(c, debug) || sameText(c) || (c.look === 'same_look' && c.before && c.before === c.after && c.obox && c.nbox && ov(c.obox, c.nbox));
     }));
     for (let k = merged.length - 1; k >= 0; k--) if (remove.has(merged[k])) merged.splice(k, 1);
     for (const c of shapeOnly) if (c.look !== 'color' && [c.obox, c.nbox].some(b => photoOverlap(b, oldPics) || photoOverlap(b, newPics))) {
@@ -6841,7 +7073,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   指示の範囲の中がまったく同じ(stillIn)なら、画像・図版の変化は、その指示の「直った」に数えない(となりの字が動いただけの所など)
     if (pd) for (const a of an) { const qs = a.quads && a.quads.length ? a.quads : [a.box]; a.still = !styleNotes.some(n => n.text === a.note && ov(n.box, a.box)) && !qs.some(q => pd.has(q, 3 * PC.S + 2)); a.stillIn = !qs.some(q => pd.has(q, 1)); }
     //   base: 注釈を消した原稿の描画(パタパタ表示で成果物と交互に出す。赤字の印がちらつかないように)
-    return { kind: 'annot', ot, ol, nt, nl, ch: merged, im, an, notes, pairs: [...pairs, ...lookPairs], oc, nc, tx, restBoxes: restBoxesOf(rm, used, old.w, old.h), left: shown, right: nw, base: baseImage, flipM: M, w: old.w };
+    return { kind: 'annot', ...(debugImages ? { colorGeometry: geometry } : {}), ot, ol, nt, nl, ch: merged, im, an, notes, pairs: [...pairs, ...lookPairs], oc, nc, tx, restBoxes: restBoxesOf(rm, used, old.w, old.h), left: shown, right: nw, base: baseImage, flipM: M, w: old.w };
   }
 
   // 数字のまとまり(桁区切り・小数点・時刻・日付の区切り)の中の違いを1件にまとめる(字形で比べるページ)
@@ -10118,6 +10350,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   (辞書は、使い終わったら手放す(約130MB)。照合のたびに読み込み直す(1秒ほど))
     G.at('check', '成果物だけで文字・表記を確認しています', C.checkBase / (C.checkBase + C.check * nNew)); await PC.tick();
     if (!TK) warn.push('辞書を読み込めなかったため、成果物だけのチェックの一部（表記ゆれの一部・助詞の続き方など）を行っていません');
+    if (PC.englishDictionaryAvailable && !PC.englishDictionaryAvailable()) warn.push('英語の辞書を読み込めなかったため、英語のつづりを確認していません');
     const pname = q => { const n = PC.pageOf(newDoc.parts, q); return n ? `${newDoc.parts.length > 1 ? n.name + ' ' : ''}${n.page}ページ` : `${q + 1}ページ`; };   // 成果物のページの名前(ファイルが複数なら名前も)
     const JF = PC.jcheck(JP, TK, pname).sort((a, b) => a.q - b.q);
     if (PC.tokenizerRelease) PC.tokenizerRelease();
@@ -10393,7 +10626,13 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         if (c.tag === 'layout') f.kind = 'layout';
         if (c.kind !== 'text') f.kind = 'image';
-        if (c.look === 'color') f.color = true;
+        if (c.look === 'color') {
+          f.color = true;
+          if (PC.DEBUG_COLORONLY === true && c.colorDebug) {
+            const anchor = a.box && d.colorGeometry ? d.colorGeometry(a.box) : null;
+            f.debugColorOnly = { ...c.colorDebug, anchor };
+          }
+        }
         if (d.kind === 'scan') f.scan = true;
       }
       const done = new Set(d.an.filter(a => a.hit.length).map(a => a.stroke)), f0 = F.length;
@@ -10516,6 +10755,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         G.at('final', `旧版の表示用の画像を作成（${k + 1}/${want.length}）`, fin + (1 - fin) * k / Math.max(1, nOld));
         oldPages[p] = await toThumb(await PC.renderPage(opts.oldDoc, p, PC.DPI, !!(AR && AR.showOld.has(p))));
       }
+    }
+    if (PC.DEBUG_COLORONLY === true) for (const f of F) if (f.debugColorOnly) {
+      console.log('DEBUG_COLORONLY ' + JSON.stringify({ id: f.id, page: f.page, ...f.debugColorOnly }));
     }
     return { findings: F, pages, oldPages, rules: rules.filter(r => r.check === '未統一').map(r => ({ frm: shown(r), to: r.to, how: r.how })), warn };
   };
@@ -11480,10 +11722,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   $('flipBtn').onclick = () => setFlip(!S.flip);
   const save = () => { try { localStorage.setItem(S.key, JSON.stringify(S.verdict)); } catch (e) { /* 保存できない環境でも動作は続ける */ } };
 
-  // 枠: 違う字が分かっていればその位置だけ(最大4か所)、なければ変わった範囲
+  // 枠: 違う字が分かっていればその位置、なければ変わった範囲
   const marks = (f, side) => {
-    if (side === 'L') return f.onNew ? [] : (f.pboxes && f.pboxes.length && !f.same ? f.pboxes.slice(0, MAXG) : [f.box]);
-    return f.pnboxes && f.pnboxes.length && !f.same ? f.pnboxes.slice(0, f.fromOld === 'look' || f.fromOld === 'move' ? 60 : MAXG) : f.nbox ? [f.nbox] : [];   // 見た目の違いは、まとめた所ごとの枠をすべて描く
+    if (side === 'L') return f.onNew ? [] : (f.pboxes && f.pboxes.length && !f.same ? f.pboxes : [f.box]);
+    return f.pnboxes && f.pnboxes.length && !f.same ? f.pnboxes : f.nbox ? [f.nbox] : [];   // 見た目の違いは、まとめた所ごとの枠をすべて描く
   };
   // 切り抜きの範囲: 違う字のまわりに、字の大きさに合わせた余白を付ける(小さい字は大きく写るように、狭めに切る)
   function cropBox(f, side) { const bs = marks(f, side); return cropOf(bs.length ? bs : [side === 'R' && f.nbox ? f.nbox : f.box]); }
@@ -11891,7 +12133,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if ('fills' in f || g.fill) g.fills = Array.isArray(f.fills) ? f.fills.slice(0, 3).map(x => ({ o: rgb(x && x.o), n: rgb(x && x.n) })) : g.fill ? [g.fill] : [];
       for (const k of ['merge', 'rec']) if (f[k]) g[k] = typeof f[k] === 'object' ? { ...f[k], kind: str(f[k].kind), fields: Array.isArray(f[k].fields) ? f[k].fields.map(str) : [] } : null;
       delete g.parts; delete g.kinds;
-      if (deep && Array.isArray(f.parts)) g.parts = f.parts.slice(0, 300).map((p, k) => clean(p, k, false));
+      if (deep && Array.isArray(f.parts)) g.parts = f.parts.map((p, k) => clean(p, k, false));
       if (deep && Array.isArray(f.kinds)) g.kinds = f.kinds.map(str).filter(k => ['add', 'look', 'move', 'shape', 'J'].includes(k));
       if ('level' in f) g.level = f.level === 'need' ? 'need' : 'look';
       for (const k of ['fromOld', 'para']) if (k in f) g[k] = k === 'para' ? num(f[k]) : str(f[k]);
