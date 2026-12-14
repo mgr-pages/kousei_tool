@@ -295,9 +295,10 @@
   };
 
   // スキャンでないPDFのページか: ページの7割以上を覆う画像(スキャンした紙の画像)がない
+  PC.hasPaperImage = (boxes, area) => boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * area);
   PC.isDigitalPage = async (doc, i) => {
     const page = await doc.getPage(i + 1), vp = page.getViewport({ scale: 1 }), A = vp.width * vp.height;
-    return !(await PC.imageBoxes(doc, i)).some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * A);
+    return !PC.hasPaperImage(await PC.imageBoxes(doc, i), A);
   };
 
   // 画像をcanvasに(表示・切り抜き用)

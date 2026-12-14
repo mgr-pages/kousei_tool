@@ -1714,9 +1714,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   };
 
   // スキャンでないPDFのページか: ページの7割以上を覆う画像(スキャンした紙の画像)がない
+  PC.hasPaperImage = (boxes, area) => boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * area);
   PC.isDigitalPage = async (doc, i) => {
     const page = await doc.getPage(i + 1), vp = page.getViewport({ scale: 1 }), A = vp.width * vp.height;
-    return !(await PC.imageBoxes(doc, i)).some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * A);
+    return !PC.hasPaperImage(await PC.imageBoxes(doc, i), A);
   };
 
   // 画像をcanvasに(表示・切り抜き用)
@@ -2109,7 +2110,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   };
 
   // 赤字から「どこを指しているか」を取り出す。引き出し線(行を突き抜けるだけの線・行間を走る線)は指示とみなさない
-  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S) => {
+  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S, keepStrokes = false) => {
     const used = new Uint8Array(W * H), out = [];
     const center = t => [Math.floor((t.box[0] + t.box[2]) / 2), Math.floor((t.box[1] + t.box[3]) / 2)];
     const px = pt => Math.max(1, Math.round(pt * scale));
@@ -2266,7 +2267,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       let best = -1, bc = 0; for (const [l, c] of [...cnt.entries()].sort((p, q) => p[0] - q[0])) if (c > bc) { bc = c; best = l; }
       a.stroke = best;
     }
-    return { an: out, used };
+    return { an: out, used, ...(keepStrokes ? { strokes: sc } : {}) };
   };
 })();
 
@@ -2349,11 +2350,46 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return { A, inl: idx.filter(k => simErr(A, P, Q, k) < thr) };
   }
+  // 用紙と仕上がりの対応が分かるときは、その近傍で縦横の伸びとせん断も求める。
+  function refinePaper(seed, P, Q, w, h) {
+    const near = Math.hypot(w, h) * 0.02;
+    const idx = Array.from({ length: P.length / 2 }, (_, i) => i).filter(i => simErr(seed, P, Q, i) < near);
+    const r = ransacSim(P, Q, idx, 3, 5000, prng(20261026));
+    let A = r && r.inl.length >= 12 ? r.A : seed;
+    let hit = idx.filter(i => simErr(A, P, Q, i) < 3);
+    for (const tol of [near, 4]) {
+      const inl = idx.filter(i => simErr(A, P, Q, i) < tol);
+      if (inl.length < 12) break;
+      const mean = (a, k) => inl.reduce((sum, i) => sum + a[2 * i + k], 0) / inl.length;
+      const x = mean(P, 0), y = mean(P, 1), u = mean(Q, 0), v = mean(Q, 1);
+      let xx = 0, xy = 0, yy = 0, xu = 0, yu = 0, xv = 0, yv = 0;
+      for (const i of inl) {
+        const dx = P[2 * i] - x, dy = P[2 * i + 1] - y, du = Q[2 * i] - u, dv = Q[2 * i + 1] - v;
+        xx += dx * dx; xy += dx * dy; yy += dy * dy;
+        xu += dx * du; yu += dy * du; xv += dx * dv; yv += dy * dv;
+      }
+      const det = xx * yy - xy * xy;
+      if (det <= 0.01 * (xx + yy) ** 2) break;
+      const a = (yy * xu - xy * yu) / det, b = (xx * yu - xy * xu) / det;
+      const c = (yy * xv - xy * yv) / det, d = (xx * yv - xy * xv) / det;
+      if ([a, b, c, d].some((v, i) => Math.abs(v - seed[[0, 1, 3, 4][i]]) > 0.04 * Math.abs(seed[0]))) break;
+      const B = [a, b, u - a * x - b * y, c, d, v - c * x - d * y];
+      const next = idx.filter(i => simErr(B, P, Q, i) < 3);
+      if (next.length < hit.length) break;
+      A = B; hit = next;
+    }
+    return { A, ok: hit.length };
+  }
   // 文章が動いたページでは「動いた部分だけが合う重ね方」も候補になるため、候補を複数作り、
   // 文字のある範囲(左端・上端・右端)がいちばんよく重なるものを選ぶ(余白の位置は文章が動いても変わらない)
   //   dpi: スキャンの解像度(PDFは300で描画)。画像ファイルは不明なので、ページの幅で合わせる
-  PC.registerScan = (sc, ref, dpi) => {
-    const s = dpi ? PC.DPI / dpi : ref.w / sc.w, src = toMatRGBA(sc), sm = new cv.Mat();
+  PC.registerScan = (sc, ref, dpi, paper = null) => {
+    const nominal = dpi ? PC.DPI / dpi : paper ? paper.size[0] * PC.S / sc.w : ref.w / sc.w;
+    // 既知の印刷倍率を先に吸収して、点の照合と字形の比較で解像度をそろえる。
+    const printScale = paper ? PC.scaleOf(paper.M) : 1;
+    // 点の粗い座標で求めた倍率がほぼ等倍なら、再サンプリングの寸法を変えずに微調整を任せる。
+    const scale = Math.abs(printScale - 1) > 0.03 ? printScale : 1, s = nominal * scale;
+    const src = toMatRGBA(sc), sm = new cv.Mat();
     cv.resize(src, sm, new cv.Size(Math.round(sc.w * s), Math.round(sc.h * s)), 0, 0, cv.INTER_AREA);
     src.delete();
     const small = fromMatRGBA(sm); sm.delete();
@@ -2377,7 +2413,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     [g1, g2, orb, k1, k2, d1, d2, none].forEach(o => o.delete());
     const n = P.length / 2, rand = prng(20261026), hyps = [];
     let idx = [...Array(n).keys()];
-    for (let hN = 0; hN < 5 && idx.length >= 12; hN++) {
+    for (let hN = 0; !paper && hN < 5 && idx.length >= 12; hN++) {
       const r = ransacSim(P, Q, idx, 2.0, 5000, rand);
       if (!r) break;
       let cnt = 0; for (let k = 0; k < n; k++) if (simErr(r.A, P, Q, k) < 3.0) cnt++;
@@ -2385,7 +2421,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const inl = new Set(r.inl); idx = idx.filter(k => !inl.has(k));
     }
     let A = [1, 0, 0, 0, 1, 0], ok = 0;
-    if (hyps.length) {
+    if (paper) {
+      const [a, b, x, y, d] = paper.M;
+      ({ A, ok } = refinePaper([a / scale, -b / scale, x, b / scale, d / scale, y], P, Q, ref.w, ref.h));
+    } else if (hyps.length) {
       const eR = inkExtent(ref), eS = inkExtent(small), top = Math.max(...hyps.map(h => h[0]));
       const miss = M => {
         if (!eR || !eS) return 0;
@@ -2395,11 +2434,21 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const best = hyps.filter(h => h[0] >= 0.25 * top).reduce((p, q) => (miss(q[1]) < miss(p[1]) ? q : p));
       A = best[1]; ok = best[0];
     }
-    const M = cv.matFromArray(2, 3, cv.CV_64F, A), s2 = toMatRGBA(small), out = new cv.Mat();
-    cv.warpAffine(s2, out, M, new cv.Size(ref.w, ref.h), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
-    const W = fromMatRGBA(out);
+    let left = 0, top = 0, right = ref.w, bottom = ref.h;
+    if (paper) {
+      for (const [x, y] of [[0, 0], [small.w, 0], [small.w, small.h], [0, small.h]]) {
+        const u = A[0] * x + A[1] * y + A[2], v = A[3] * x + A[4] * y + A[5];
+        left = Math.min(left, Math.floor(u)); top = Math.min(top, Math.floor(v));
+        right = Math.max(right, Math.ceil(u)); bottom = Math.max(bottom, Math.ceil(v));
+      }
+    }
+    const M = cv.matFromArray(2, 3, cv.CV_64F, [A[0], A[1], A[2] - left, A[3], A[4], A[5] - top]), s2 = toMatRGBA(small), out = new cv.Mat();
+    cv.warpAffine(s2, out, M, new cv.Size(right - left, bottom - top), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
+    const aligned = fromMatRGBA(out);
     [M, s2, out].forEach(o => o.delete());
-    return { W, matched: ok, A, s };   // A: 縮めたスキャン(s 倍)の位置 → 修正後の位置
+    const sheet = paper ? { img: aligned, x: -left, y: -top } : null;
+    const W = sheet ? PC.crop(aligned, sheet.x, sheet.y, sheet.x + ref.w, sheet.y + ref.h) : aligned;
+    return { W, sheet, matched: ok, A, s };
   };
 
   // ---- 赤字の除去 ----
@@ -6334,6 +6383,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const inter = (a, b) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
   const diag = b => Math.hypot(b[2] - b[0], b[3] - b[1]);
 
+  // 両方向の包含を測る。逆方向は仕上がり枠を原稿の座標に戻して判定する。
+  function layoutFrame(T, paper, page, finish, minInside, allowMargin) {
+    const mapped = PC.mapBox(T, paper), back = PC.mapBox(PC.invT(T), finish);
+    const inside = inter(mapped, page) / Math.max(1, area(mapped));
+    const finishInside = inter(back, paper) / Math.max(1, area(back));
+    const margin = allowMargin && finishInside >= 0.95 && inside < 0.95;
+    const crop = !margin && inside >= minInside && inter(mapped, page) < 0.75 * area(page)
+      ? [Math.max(0, mapped[0]), Math.max(0, mapped[1]), Math.min(page[2], mapped[2]), Math.min(page[3], mapped[3])] : null;
+    return { fits: margin || inside >= minInside, margin, crop, inside, finishInside };
+  }
+
   const shrink = (img, w, h) => {
     const a = cv.matFromImageData(new ImageData(new Uint8ClampedArray(img.d), img.w, img.h)), b = new cv.Mat();
     cv.resize(a, b, new cv.Size(w, h), 0, 0, cv.INTER_AREA);
@@ -6377,10 +6437,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const ft = an.length >= 2 ? PC.fitSimilarity(aP, aQ, an.map(x => x.n), 0.05 * dB, { mode: 'axis' }) : null;
     const nA = a.text ? a.text.chars.length : 0;
     const cover = xs => { if (!a.text) return 0; const c = new Uint8Array(nA); for (const x of xs) c.fill(1, x.i, x.i + x.n); return c.reduce((s, v) => s + v, 0); };
-    const spread = ks => ks.length ? diag(PC.union(ks.map(k => [...vis.P[k], ...vis.P[k]]))) / dA : 0;
+    const spread = (ks, points = vis.P, frame = dA) => ks.length ? diag(PC.union(ks.map(k => [...points[k], ...points[k]]))) / frame : 0;
     // 画像の手がかりは、原稿のページを10×10に分けたます目のうち、手がかりのあるます目の数で数える
     // (同じ写真が両方にあるだけで、その写真の手がかりがページ全体の対応を決めてしまわないように)
-    const cells = ks => new Set(ks.map(k => Math.min(9, Math.floor(vis.P[k][0] / a.w * 10)) * 10 + Math.min(9, Math.floor(vis.P[k][1] / a.h * 10)))).size;
+    const paper = [0, 0, a.w, a.h];
+    const cells = (ks, points = vis.P, frame = paper) => {
+      const [x0, y0, x1, y1] = frame;
+      return new Set(ks.map(k => Math.min(9, Math.floor((points[k][0] - x0) / (x1 - x0) * 10)) * 10
+        + Math.min(9, Math.floor((points[k][1] - y0) / (y1 - y0) * 10)))).size;
+    };
     const evalT = (T, how) => {
       const errV = k => { const p = PC.applyT(T, ...vis.P[k]); return Math.hypot(p[0] - vis.Q[k][0], p[1] - vis.Q[k][1]); };
       const errA = k => { const p = PC.applyT(T, ...aP[k]); return Math.hypot(p[0] - aQ[k][0], p[1] - aQ[k][1]); };
@@ -6395,8 +6460,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const best = cands.reduce((x, y) => (y.score > x.score ? y : x));
     // 対応とみなす条件: 画像の手がかりがページの広い範囲で30以上そろう、または原稿の文字の4割以上(30字以上、3か所以上)が成果物の対応する位置にある
     //   (指示の書き込み1文だけが成果物の見出しと同じ、といった組を対応とみなさないように)。PDFどうしで2倍を超える拡大縮小はない
-    const okV = best.vIn.length >= 30 && spread(best.vIn) >= 0.25 && cells(best.vIn) >= 6, okT = best.txt >= 30 && best.txt >= 0.4 * nA && best.loose.length >= 3;
-    if (!(okV || okT) || (!a.image && (PC.scaleOf(best.T) < 0.5 || PC.scaleOf(best.T) > 2))) return null;
+    const finish = b.trim || pageB;
+    const frame = layoutFrame(best.T, paper, pageB, finish, nA >= 20 ? 0.9 : 0.7, a.paper);
+    const layoutPoints = frame.margin ? best.vIn.filter(k => {
+      const [x, y] = vis.Q[k];
+      return x >= finish[0] && x <= finish[2] && y >= finish[1] && y <= finish[3];
+    }) : best.vIn;
+    const across = frame.margin ? spread(layoutPoints, vis.Q, diag(finish)) : spread(layoutPoints);
+    const coveredCells = frame.margin ? cells(layoutPoints, vis.Q, finish) : cells(layoutPoints);
+    const okV = layoutPoints.length >= 30 && across >= 0.25 && coveredCells >= 6, okT = best.txt >= 30 && best.txt >= 0.4 * nA && best.loose.length >= 3;
+    if (!(okV || okT) || (!a.image && !frame.margin && (PC.scaleOf(best.T) < 0.5 || PC.scaleOf(best.T) > 2))) return null;
     const { T, vIn, loose } = best;
     // 原稿で手がかりのある範囲(手がかりを含む画像は画像全体) → 成果物での範囲
     const pts = [...vIn.map(k => vis.P[k]), ...loose.flatMap(x => a.text.chars.slice(x.i, x.i + x.n).map(c => PC.center(c.box)))];
@@ -6405,8 +6478,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const m = 0.02 * dA, srcE = [src[0] - m, src[1] - m, src[2] + m, src[3] + m];
     const reg = PC.mapBox(T, srcE), region = [Math.max(0, reg[0]), Math.max(0, reg[1]), Math.min(b.w, reg[2]), Math.min(b.h, reg[3])];
     if (area(region) < 0.03 * area(pageB)) return null;
-    // 同じレイアウト(原稿のページ全体が成果物のページの中にほぼそのまま収まり、内容の位置もそろう)か
-    const pageMap = PC.mapBox(T, [0, 0, a.w, a.h]), inside = inter(pageMap, pageB) / Math.max(1, area(pageMap)), s = PC.scaleOf(T);
+    // 用紙と仕上がりがどちらかの方向で収まり、内容の位置もそろうか
+    const { inside, finishInside } = frame, s = PC.scaleOf(T);
     //   文字データのある原稿: 原稿の文字の半分以上が、ほぼ同じ位置(ページの対角の1.2%以内)にある、または見た目の手がかりが100以上そろう
     //   (赤字で文章が送られたページは、文字の位置がずれるため)
     //   スキャン(文字データなし): 画像の手がかりが40以上そろう(文章が動いたページは、手がかりがページの一部に偏り、
@@ -6420,15 +6493,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       }
       return ok.reduce((n, v) => n + v, 0);
     };
-    const same = nA >= 20 ? inside >= 0.9 && (a.image || Math.abs(s - 1) < 0.06) && Math.abs(PC.aspectOf(T) - 1) < 0.05 && (tightChars() >= 0.5 * nA || (vIn.length >= 100 && spread(vIn) >= 0.3))
-      : inside >= 0.7 && (a.image || Math.abs(s - 1) < 0.1) && vIn.length >= 40;
+    const same = nA >= 20 ? frame.fits && (a.image || Math.abs(s - 1) < 0.06) && Math.abs(PC.aspectOf(T) - 1) < 0.05 && (tightChars() >= 0.5 * nA || (vIn.length >= 100 && spread(vIn) >= 0.3))
+      : frame.fits && (a.image || frame.margin || Math.abs(s - 1) < 0.1) && layoutPoints.length >= 40;
     const Tt = cands.find(c => c.how === 'text'), Tv = cands.find(c => c.how === 'image');
-    if (window.__pcDebug) (PC._pairDbg = PC._pairDbg || []).push({ vis: vIn.length, nv: vis.P.length, spread: +spread(vIn).toFixed(2), s: +s.toFixed(3), inside: +inside.toFixed(2), nA, tight: nA ? tightChars() : 0, how: best.how, same });
+    if (window.__pcDebug) (PC._pairDbg = PC._pairDbg || []).push({ vis: vIn.length, nv: vis.P.length, spread: +spread(vIn).toFixed(2), s: +s.toFixed(3), inside: +inside.toFixed(2), finishInside: +finishInside.toFixed(2), margin: frame.margin, nA, tight: nA ? tightChars() : 0, how: best.how, same });
     return {
       T, how: best.how, score: best.score, vis: vIn.length, txt: best.txt, region, src: srcE, same,
       Tt: Tt && Tt.txt >= 0.4 * nA ? Tt.T : null, Tv: Tv && Tv.vIn.length >= 30 ? Tv.T : null,
-      // 原稿のページが成果物のページの一部(見開きの片側など)に当たるときだけ、その部分を切り出して比べる
-      crop: same && inter(pageMap, pageB) < 0.75 * area(pageB) ? [Math.max(0, pageMap[0]), Math.max(0, pageMap[1]), Math.min(b.w, pageMap[2]), Math.min(b.h, pageMap[3])] : null,
+      crop: same ? (frame.margin ? b.trim : frame.crop) : null, margin: same && frame.margin,
     };
   }
 
@@ -6501,7 +6573,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const N = await cluesOf(async q => {
       const img = await PC.renderPage(newDoc, q, VDPI, false), t = await PC.pageText(newDoc, q);
       await relax(newDoc);
-      return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null };
+      return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, trim: PC.trimOf(t) };
     }, newDoc.numPages, k => progress(`成果物 ${k + 1}/${newDoc.numPages} ページの特徴を読み取り`, wN * (k + 1) / tot));
     const M = await cluesOf(async p => {
       const it = src.page(p);
@@ -6509,10 +6581,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (it.doc) {
         const img = await PC.renderPage(it.doc, it.i, VDPI, false), t = await PC.pageText(it.doc, it.i), images = await PC.imageBoxes(it.doc, it.i);
         await relax(it.doc);
-        return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, image: false, images };
+        return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, image: false, paper: name === '原稿' && !t.chars.length && PC.hasPaperImage(images, t.w * t.h), images };
       }
       const { img } = await src.image(p), k = 1000 / Math.max(img.w, img.h), small = shrink(img, Math.round(img.w * k), Math.round(img.h * k));
-      return { w: small.w * PT, h: small.h * PT, orb: orbOf(small), text: null, image: true };
+      return { w: small.w * PT, h: small.h * PT, orb: orbOf(small), text: null, image: true, paper: true };
     }, src.numPages, k => progress(`${name} ${k + 1}/${src.numPages} ページの特徴を読み取り`, (wN * newDoc.numPages + cumS[k + 1]) / tot));
     // 候補: ページの数が同じなら、まず同じ番号どうし(同じレイアウトと確かめられれば、ほかとは比べない)
     const cand = [], done = new Set();
@@ -6541,7 +6613,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       r.qs = cand.filter(c => c.p === p).sort((x, y) => y.score - x.score || x.q - y.q).map(c => ({ q: c.q, score: c.score, region: c.region }));
     });
     [...M, ...N].forEach(x => { if (x.orb) x.orb.des.delete(); });
-    return res.map(r => r.q < 0 ? r : { q: r.q, T: r.T, Tt: r.Tt, Tv: r.Tv, region: r.region, src: r.src, same: r.same, crop: r.crop, score: r.score, how: r.how, vis: r.vis, txt: r.txt, free: !!r.free, qs: r.qs || null });
+    return res.map((r, p) => r.q < 0 ? { ...r, noSourceText: !M[p].text } : { q: r.q, noSourceText: !M[p].text, margin: r.margin, paper: [M[p].w, M[p].h], T: r.T, Tt: r.Tt, Tv: r.Tv, region: r.region, src: r.src, same: r.same, crop: r.crop, score: r.score, how: r.how, vis: r.vis, txt: r.txt, free: !!r.free, qs: r.qs || null });
   };
 })();
 
@@ -7412,11 +7484,23 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     return { stat, At, Bt, T, c0, moved, links };
   }
-  async function scanPage(src, p, nw, nc, step, nref = null, same = false) {
+  const shiftBox = (b, x, y) => [b[0] + x, b[1] + y, b[2] + x, b[3] + y];
+  const paperRegistration = (pr, crop) => pr.margin
+    ? { size: pr.paper, M: pxM(pr.T, crop ? crop.slice(0, 2).map(v => Math.round(v * PC.S) / PC.S) : [0, 0]) } : null;
+  // 仕上がりの中は印刷の赤を除いたマスク、外は紙の赤だけを使う。
+  function paperPen(sheet, pen, w, h) {
+    if (!sheet) return pen;
+    const { img, x, y } = sheet, red = PC.redMask(img);
+    for (let j = 0; j < h; j++) red.set(pen.subarray(j * w, (j + 1) * w), (j + y) * img.w + x);
+    return red;
+  }
+
+  async function scanPage(src, p, nw, nc, step, nref = null, same = false, paper = null) {
     step('スキャンを読み込み', 0.02); await PC.tick();
     const { img, dpi, digital } = await src.image(p, same);
     step('位置を合わせています', 0.05); await PC.tick();
-    let { W, matched, A, s } = PC.registerScan(img, nw, dpi);
+    let { W, sheet, matched, A, s } = PC.registerScan(img, nw, dpi, paper);
+    if (sheet && matched < 12) return null;
     //   スキャンでないPDFの原稿が、成果物と同じ大きさで、ずれなく重なるとき: 原稿の描画をそのまま使い(重ね直しの補間をしない)、
     //   原稿と成果物の描画の違い(PC.pixelDiff)を確かな証拠として使う。描画がまったく同じ所には、変化も赤字の書き込みもない
     //   (同じPDFどうし・変わっていない所で、字形の切り分けや赤の取り出しの揺れを項目にしないため)
@@ -7467,23 +7551,35 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     dropUnchanged(exact, ch, im);
     explainImages(exact, W, nw, ch, im, [...pairs.map(([k, l]) => [sp.ot[k] && sp.ot[k].box, sp.nt[l] && sp.nt[l].box]), ...tmov]);   // 画像の変化は、字の変化・字の移動で説明できない描画の違いだけ
     step('赤字を読み取り', 0.9); await PC.tick();
-    const { w, h } = nw, rm = PC.morph(sp.pen, w, h, 'open', 2, 2);
-    // 赤以外の書き込みだけの行は、赤字の指す先にしない(書き込みに重ねた赤字は「読み取れない赤字」になる)
+    const { w, h } = nw, Wp = sheet ? sheet.img.w : w, Hp = sheet ? sheet.img.h : h;
+    const x = sheet ? sheet.x : 0, y = sheet ? sheet.y : 0;
+    const rm = PC.morph(paperPen(sheet, sp.pen, w, h), Wp, Hp, 'open', 2, 2);
+    // 赤以外の書き込みだけの行は、赤字の指す先にしない。
     const hw = sp.hw || (sp.hw = sp.handwriting());
-    const { an, used } = PC.anchors(rm, w, h, sp.ol.filter(l => l.toks.length && !l.toks.every(k => hw.has(k))), sp.ot, sp.oblocks.filter(b => b.kind === 'image'));
-    // 修正後で赤く印刷されている字の範囲に収まる赤は、赤字ではなく「赤い文字そのものが変わった」可能性が高い
-    // (修正前のPDFがないため、変わった赤い文字は印刷の赤と見分けられない)。指示どおりの変更とはみなさない
-    const nred = PC.redMask(nw), zone = new Uint8Array(w * h);
+    const shifted = xs => sheet ? xs.map(o => ({ ...o, box: shiftBox(o.box, x, y) })) : xs;
+    const { an, used, strokes } = PC.anchors(rm, Wp, Hp, shifted(sp.ol.filter(l => l.toks.length && !l.toks.every(k => hw.has(k)))), shifted(sp.ot), shifted(sp.oblocks.filter(b => b.kind === 'image')), PC.S, !!sheet);
+    // 修正後で赤く印刷されている字の範囲に収まる赤は「赤い文字そのものが変わった」可能性が高い。
+    const nred = PC.redMask(nw), zone = new Uint8Array(Wp * Hp);
     for (const t of sp.nt) {
       const [x0, y0, x1, y1] = t.box; let r = 0;
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (nred[y * w + x]) r++;
+      for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) if (nred[j * w + i]) r++;
       if (r < 0.15 * (x1 - x0) * (y1 - y0)) continue;
-      for (let y = Math.max(0, y0 - 3); y < Math.min(h, y1 + 3); y++) zone.fill(1, y * w + Math.max(0, x0 - 3), y * w + Math.min(w, x1 + 3));
+      for (let j = Math.max(0, y0 - 3); j < Math.min(h, y1 + 3); j++) zone.fill(1, (j + y) * Wp + x + Math.max(0, x0 - 3), (j + y) * Wp + x + Math.min(w, x1 + 3));
     }
-    const sc = PC.cc(PC.morph(rm, w, h, 'dilate', 5, 5), w, h), inZ = new Float64Array(sc.n), all = new Float64Array(sc.n);
+    const sc = strokes || PC.cc(PC.morph(rm, Wp, Hp, 'dilate', 5, 5), Wp, Hp), inZ = new Float64Array(sc.n), all = new Float64Array(sc.n);
     for (let k = 0; k < rm.length; k++) if (rm[k]) { const l = sc.lab[k]; all[l]++; if (zone[k]) inZ[l]++; }
-    for (const a of an) { a.note = ''; a.printedLike = a.stroke > 0 && all[a.stroke] > 0 && inZ[a.stroke] >= 0.9 * all[a.stroke]; }
-    const res = { kind: 'scan', ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes: restBoxesOf(rm, used, w, h), left: W, right: nw, matched, w };
+    for (const a of an) {
+      a.note = ''; a.printedLike = a.stroke > 0 && all[a.stroke] > 0 && inZ[a.stroke] >= 0.9 * all[a.stroke];
+      a.box = shiftBox(a.box, -x, -y);
+    }
+    const restBoxes = restBoxesOf(rm, used, Wp, Hp);
+    if (sheet) for (const r of restBoxes) {
+      r.box = shiftBox(r.box, -x, -y);
+      r.margin = r.px.some(i => i % Wp < x || i % Wp >= x + w || Math.floor(i / Wp) < y || Math.floor(i / Wp) >= y + h);
+      if (r.margin) r.strokes = new Set(r.px.map(i => sc.lab[i]));
+    }
+    const res = { kind: 'scan', digital, ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes, left: sheet ? sheet.img : W, right: nw, matched, w: Wp,
+      ...(sheet ? { leftOffset: [x, y], flipM: [1, 0, -x, -y, 1] } : {}) };
     if (window.__pcDebug) { res.sp = sp; res.removed = sp.removed.map(r => ({ oi: r.c.oi, nj: r.c.nj, obox: r.c.obox, nbox: r.c.nbox, why: r.why })); } else sp.release();
     return res;
   }
@@ -7504,7 +7600,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     step('スキャンを読み込み', 0.02); await PC.tick();
     const { img, dpi } = await src.image(p);
     step('旧版に位置を合わせています', 0.08); await PC.tick();
-    const { W, matched } = PC.registerScan(img, ow, dpi);
+    const { W, sheet, matched } = PC.registerScan(img, ow, dpi, paperRegistration(pr, pr.crop));
+    if (matched < 12) return null;
     step('赤字を取り出しています', 0.3); await PC.tick();
     const w = ow.w, h = ow.h, n = w * h, cs = PC.cleanScan(W, ow);
     //   暗い地(紺・黒の帯など)の上の赤ペンは暗い赤になり、色だけでは赤と分からない。旧版のその所より赤みがはっきり増えた所も赤ペンとする
@@ -7516,24 +7613,27 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (sR - (sG + sB) / 2 - (oR - (oG + oB) / 2) > 45 && sR - oR > 30 && sR - Math.max(sG, sB) > 15) dark[i] = 255;
     }
     const dk = PC.morph(dark, w, h, 'open', 3, 3), pen0 = new Uint8Array(n); for (let i = 0; i < n; i++) pen0[i] = cs.pen[i] || dk[i] ? 255 : 0;
-    const rm = PC.morph(pen0, w, h, 'open', 2, 2);
+    const mw = sheet ? sheet.img.w : w, mh = sheet ? sheet.img.h : h, mn = mw * mh;
+    const mx = sheet ? sheet.x : 0, my = sheet ? sheet.y : 0;
+    const rm = PC.morph(paperPen(sheet, pen0, w, h), mw, mh, 'open', 2, 2);
     //   つながりは薄い赤(にじみ・かすれ)も含めて見る(引き出し線が途切れて、書き込みと指す先が別の赤字にならないように)
-    const link = new Uint8Array(n); for (let i = 0; i < n; i++) link[i] = rm[i] || cs.core[i] ? 1 : 0;
-    const gc = PC.cc(PC.morph(PC.morph(link, w, h, 'open', 2, 2), w, h, 'dilate', 2 * MM(3) + 1, 2 * MM(3) + 1), w, h), ink = new Float64Array(gc.n), pts = Array.from({ length: gc.n }, () => []);
-    for (let i = 0; i < n; i++) if (rm[i]) { const c = gc.lab[i]; ink[c]++; if (ink[c] % 3 === 1) pts[c].push(i); }
+    const link = rm.slice();
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) if (cs.core[j * w + i]) link[(j + my) * mw + i + mx] = 1;
+    const gc = PC.cc(PC.morph(PC.morph(link, mw, mh, 'open', 2, 2), mw, mh, 'dilate', 2 * MM(3) + 1, 2 * MM(3) + 1), mw, mh), ink = new Float64Array(gc.n), pts = Array.from({ length: gc.n }, () => []);
+    for (let i = 0; i < mn; i++) if (rm[i]) { const c = gc.lab[i]; ink[c]++; if (ink[c] % 3 === 1) pts[c].push(i); }
     const groups = [];
     for (let c = 1; c < gc.n; c++) {
       if (ink[c] < 80) continue;
-      const xs = pts[c].map(i => i % w), ys = pts[c].map(i => Math.floor(i / w));
+      const xs = pts[c].map(i => i % mw), ys = pts[c].map(i => Math.floor(i / mw));
       groups.push({ c, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs) + 1, Math.max(...ys) + 1], xs, ys, hits: [] });
     }
     //   囲んだ赤字の内側: 赤字の枠の中で、線(1.5mm のすき間はつなぐ)を越えずに枠の外へ出られない所
-    const red = new Uint8Array(n), gs = new Set(groups.map(g => g.c)); for (let i = 0; i < n; i++) if (rm[i] && gs.has(gc.lab[i])) red[i] = 1;
-    const closed = PC.morph(red, w, h, 'dilate', 2 * MM(0.75) + 1, 2 * MM(0.75) + 1), inside = new Uint8Array(n);
+    const red = new Uint8Array(mn), gs = new Set(groups.map(g => g.c)); for (let i = 0; i < mn; i++) if (rm[i] && gs.has(gc.lab[i])) red[i] = 1;
+    const closed = PC.morph(red, mw, mh, 'dilate', 2 * MM(0.75) + 1, 2 * MM(0.75) + 1), inside = new Uint8Array(mn);
     for (const g of groups) {
       const [x0, y0, x1, y1] = g.box, bw = x1 - x0 + 2, bh = y1 - y0 + 2, seen = new Uint8Array(bw * bh), q = [];
-      if (bw * bh > 0.6 * n || bw < MM(5) || bh < MM(5)) continue;
-      const at = (x, y) => (x < x0 || y < y0 || x >= x1 || y >= y1 ? 0 : closed[y * w + x]);
+      if (bw * bh > 0.6 * mn || bw < MM(5) || bh < MM(5)) continue;
+      const at = (x, y) => (x < x0 || y < y0 || x >= x1 || y >= y1 ? 0 : closed[y * mw + x]);
       for (let x = 0; x < bw; x++) for (const y of [0, bh - 1]) { seen[y * bw + x] = 1; q.push(y * bw + x); }
       for (let y = 0; y < bh; y++) for (const x of [0, bw - 1]) if (!seen[y * bw + x]) { seen[y * bw + x] = 1; q.push(y * bw + x); }
       while (q.length) {
@@ -7544,8 +7644,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           seen[kk] = 1; q.push(kk);
         }
       }
-      let cnt = 0; for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) if (!seen[y * bw + x] && !at(x0 - 1 + x, y0 - 1 + y)) { inside[(y0 - 1 + y) * w + x0 - 1 + x] = 1; cnt++; }
+      let cnt = 0; for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) if (!seen[y * bw + x] && !at(x0 - 1 + x, y0 - 1 + y)) { inside[(y0 - 1 + y) * mw + x0 - 1 + x] = 1; cnt++; }
       g.inside = cnt > MM(3) * MM(3);
+    }
+    const inFrame = mask => sheet ? PC.sub(mask, mw, mx, my, mx + w, my + h, mh).a : mask;
+    for (const g of groups) {
+      g.box = shiftBox(g.box, -mx, -my);
+      g.xs = g.xs.map(x => x - mx); g.ys = g.ys.map(y => y - my);
+      g.margin = !!sheet && g.xs.every((x, i) => x < 0 || x >= w || g.ys[i] < 0 || g.ys[i] >= h);
     }
     // 2) 旧版と成果物の画素の変化(字の縁の1画素のずれは除く)
     step('旧版と成果物を比べています', 0.6); await PC.tick();
@@ -7575,7 +7681,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   赤字の下の旧版の字(項目の見出しに使う)
     for (const g of groups) g.under = A.chars.filter(c => { const [x, y] = PC.center(px(c.box)); return x >= g.box[0] && x <= g.box[2] && y >= g.box[1] && y <= g.box[3]; }).map(c => c.c).join('').replace(/\s+/g, '').slice(0, 40);
     step('表示用の画像を作成', 0.95); await PC.tick();
-    return { kind: 'scan3', groups, texts, red, inside, diff, w, h, off, matched, regs: [], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], left: W, right: nw, oldPage: op.p };
+    return { kind: 'scan3', groups, texts, red: inFrame(red), inside: inFrame(inside), diff, w, h, off, matched, regs: [], ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], left: sheet ? sheet.img : W, right: nw, oldPage: op.p,
+      ...(sheet ? { leftOffset: [mx, my], flipM: [1, 0, -mx, -my, 1] } : {}) };
   }
   // 同じ成果物のページに当たる紙の赤字原稿(何枚かに分けて刷ったもの)の赤字と変化を、ページ全体でまとめて突き合わせる
   //   変化のまとまり(4mm 以内はまとめる。2mm² 未満は描画のわずかな違いとして除く)ごとに、画素の3割以上が赤字の近くなら「赤字の近くの変化」、
@@ -7590,7 +7697,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const PW = Math.max(...ds.map(d => d.off[0] + d.w)), PH = Math.max(...ds.map(d => d.off[1] + d.h)), N = PW * PH;
       const red = new Uint8Array(N), inside = new Uint8Array(N), diff = new Uint8Array(N);
       for (const d of ds) for (let y = 0; y < d.h; y++) for (let x = 0; x < d.w; x++) { const i = y * d.w + x, I = (y + d.off[1]) * PW + x + d.off[0]; if (d.red[i]) red[I] = 1; if (d.inside[i]) inside[I] = 1; if (d.diff[i]) diff[I] = 1; }
-      const G = ds.flatMap(d => d.groups.map(g => ({ g, xs: g.xs.map(x => x + d.off[0]), ys: g.ys.map(y => y + d.off[1]), box: [g.box[0] + d.off[0], g.box[1] + d.off[1], g.box[2] + d.off[0], g.box[3] + d.off[1]] })));
+      const G = ds.flatMap(d => d.groups.filter(g => !g.margin).map(g => ({ g, xs: g.xs.map(x => x + d.off[0]), ys: g.ys.map(y => y + d.off[1]), box: [g.box[0] + d.off[0], g.box[1] + d.off[1], g.box[2] + d.off[0], g.box[3] + d.off[1]] })));
       //   四方のうち三方以上を、同じ赤字の線に囲まれているか(線から 2mm の帯で見る)
       const band = MM(2), surrounded = (x, y) => G.some(o => {
         if (x < o.box[0] || x > o.box[2] || y < o.box[1] || y > o.box[3]) return false;
@@ -7636,6 +7743,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const bx = b => b.map(Math.round), short = t => (t.length > 40 ? t.slice(0, 40) + '…' : t), loc = b => [b[0] - d.off[0], b[1] - d.off[1], b[2] - d.off[0], b[3] - d.off[1]];
     const textOf = t => (t.before && t.after ? `「${short(t.before)}」→「${short(t.after)}」` : t.before ? `「${short(t.before)}」が消えた` : `「${short(t.after)}」が入った`);
     for (const g of d.groups) {
+      if (g.margin) { add(p + 1, 'F', bx(g.box)).margin = true; continue; }
       //   近くが変わっていない赤字: 手書きの中身は読まないため、直す指示か、見本・参考として書いた赤字(ほかの赤字が記号などで指すもの)かは
       //   決められない。「直っていない」と言い切らず、人が判断する指示として出す(件数は結果の上にも出す)
       if (!g.changed) { const f = add(p + 1, 'K', bx(g.box), g.under, '赤字（紙）', '', '', bx(g.box)); f.s3 = { still: true, far: g.farChanged }; continue; }
@@ -8408,7 +8516,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
   // 仕上がり全体を切り出して比べたページでは、枠の外に別の結果ページを足さない。
   function fullTrimCrop(d, trim) {
-    if (!trim || d.kind !== 'annot' || !d.crop) return false;
+    if (!trim || !(d.kind === 'annot' || d.leftOffset) || !d.crop) return false;
     const [x0, y0, x1, y1] = d.crop, m = 1 / PC.S;
     return x0 <= trim[0] + m && y0 <= trim[1] + m && x1 >= trim[2] - m && y1 >= trim[3] - m;
   }
@@ -10172,12 +10280,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (const part of src.parts || []) { const k = part.pages ? await costKind(part.start) : null; for (let j = 0; j < part.pages; j++) kinds.push(src.page(part.start + j).virt ? 'data' : k); }
     while (kinds.length < npages) kinds.push('scan');
     const pageCost = (p, pairs) => {
-      const k = kinds[p], pr = pairs && pairs[p];
+      const pr = pairs && pairs[p], k = pr?.margin ? 'scan' : kinds[p];
       if (pr && pr.q < 0) return C.page.none;
-      if (pr && !pr.same && k !== 'data') return src.page(p).doc ? C.page.content : C.page.none;
+      if (pr && !pr.same && k !== 'data') return pr.noSourceText ? C.page.none : C.page.content;
       return C.page[k === 'scan' && oldDoc ? 'scan3' : k];
     };
-    const needOldP = pairs => !!oldDoc && kinds.some((k, p) => (k === 'scan' || k === 'digital') && (!pairs || (pairs[p].q >= 0 && pairs[p].same)));
+    const needOldP = pairs => !!oldDoc && kinds.some((k, p) => (k === 'scan' || k === 'digital' || pairs?.[p]?.margin) && (!pairs || (pairs[p].q >= 0 && pairs[p].same)));
     const plan = pairs => G.plan([
       ['pair', !pairs && npages ? C.pairNew * nNew + kinds.reduce((t, k) => t + C.pairSrc[k], 0) + C.pairMatch * nNew * npages : 0],
       ['oldp', needOldP(pairs) ? C.pairNew * nNew + C.pairOld * nOld : 0],
@@ -10257,9 +10365,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         continue;
       }
-      if (!pr.same && !it.doc) {
-        warn.push(`${p + 1}ページ目は、成果物とレイアウトが違う紙の原稿のため、自動では比べられませんでした`);
-        put(await nonePage(src, p)); continue;
+      if (!pr.same && pr.noSourceText) {
+        warn.push(`原稿の${p + 1}ページ目は文字データがなく、成果物と位置を合わせられなかったため、照合していません`);
+        put(await nonePage(src, p)).compareFailed = true; continue;
       }
       if (!pr.same) {
         const d = await contentPage(src, p, pr, await newPage(pr.q), step);
@@ -10271,7 +10379,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       //   注釈があれば注釈PDFとして(注釈を指示として読み、注釈を消した描画を画素で成果物と比べる)、なければスキャンでないPDFとして比べる
       let kind = await src.kind(p), same = false;
       const it0 = src.page(p);
-      if (kind === 'scan' && it0.doc && !pr.crop && ((await PC.annotations(it0.doc, it0.i)).length || !(await PC.isDigitalPage(it0.doc, it0.i)))) {
+      if (kind === 'scan' && it0.doc && !pr.margin && !pr.crop && ((await PC.annotations(it0.doc, it0.i)).length || !(await PC.isDigitalPage(it0.doc, it0.i)))) {
         same = await sameSource(it0.doc, it0.i, newDoc, pr.q);
         if (same && (await PC.annotations(it0.doc, it0.i)).length) kind = 'annot';
       }
@@ -10312,12 +10420,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const op0 = kind !== 'annot' && !same ? sameOld(pr.q) : null, op = op0 && !(await src.image(p)).digital ? op0 : null;
       const d3 = op ? await scan3Page(src, p, pr, op, opts.oldDoc, newDoc, nw, step) : null;
       if (d3) {
+        if (d3.matched < 40) warn.push(`${p + 1}ページ目は、原稿と旧版の位置がうまく合いません（ページの向きを確かめてください）`);
         s3.push({ p: p + 1, n: d3.groups.length });
         d3.q = pr.q; d3.crop = pr.crop; d3.extra = [];
         d3.thumbs = { left: await toThumb(d3.left), right: await toThumb(d3.right) }; d3.left = d3.right = null;
         put(d3); continue;
       }
-      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT, At, Bt }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same);
+      const d = kind === 'annot' ? await annotPage(src, p, nw, nc, cb, step, { doc: newDoc, q: pr.q, crop, T: textT, drawT, At, Bt }) : await scanPage(src, p, nw, nc, step, { doc: newDoc, q: pr.q, crop: pr.crop }, same, paperRegistration(pr, crop));
+      if (!d || (d.kind === 'scan' && pr.noSourceText && !d.digital && d.matched < 12)) {
+        warn.push(`原稿の${p + 1}ページ目はスキャンと成果物の位置を合わせられなかったため、照合していません`);
+        put(await nonePage(src, p)).compareFailed = true; continue;
+      }
       if (d.kind === 'scan' && d.matched < 40) warn.push(`${p + 1}ページ目は、原稿と成果物の位置がうまく合いません（ページの向きを確かめてください）`);
       step('表示用の画像を作成', 0.96); await PC.tick();
       d.q = pr.q; d.crop = crop; d.extra = [];
@@ -10328,7 +10441,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     scan3Resolve(P);   // 紙の赤字原稿＋旧版: 同じ成果物のページの赤字と変化を、ページ全体でまとめて突き合わせる
     if (s3.length) {
       warn.push(`紙の赤字原稿（${spans(s3.map(x => x.p))}ページ目）は旧版を刷ったものとして、変化を旧版と成果物のPDFどうしで求め、赤字の近くかどうかで分けました（取り出した赤字 ${s3.reduce((t, x) => t + x.n, 0)}か所）`);
-      const still = P.filter(d => d.kind === 'scan3').reduce((t, d) => t + d.groups.filter(g => !g.changed).length, 0);
+      const still = P.filter(d => d.kind === 'scan3').reduce((t, d) => t + d.groups.filter(g => !g.margin && !g.changed).length, 0);
       if (still) warn.push(`近くが旧版から変わっていない赤字が ${still}か所あります（「指示・書き込みの確認」の中）。直す指示なら直っていません。見本・参考として書いた赤字なら問題ありません`);
     }
     // 成果物の全ページの文字データ(商品ごとの照合・成果物だけで見るチェックに使う)
@@ -10375,7 +10488,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (extra.length) warn.push(`成果物の${spans(extra)}ページ目は、旧版のどのページにも当たらなかったため、旧版と比べていません`);
       }
     }
-    const none = P.map(d => (d.kind === 'none' && !d.label ? d.src + 1 : 0)).filter(Boolean), noneV = P.filter(d => d.kind === 'none' && d.label).map(d => d.label);
+    const none = P.map(d => (d.kind === 'none' && !d.label && !d.compareFailed ? d.src + 1 : 0)).filter(Boolean), noneV = P.filter(d => d.kind === 'none' && d.label).map(d => d.label);
     if (none.length) warn.push(`原稿の${spans(none)}ページ目は、対応する成果物のページが見つかりませんでした（照合していません）`);
     if (noneV.length) warn.push(`${noneV.join('、')}は、成果物に載っている所が見つかりませんでした（照合していません）`);
     const usedQ = new Set(P.map(d => d.q).filter(q => q >= 0)), lost = [];
@@ -10717,13 +10830,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       for (const f of F.slice(f0)) if (f.thin && f.span) { const [s, e] = along(f.box, f.vert); if (e - s >= 0.9 * f.span && e - s > 2 * f.lh) f.how += '（細い線：引き出し線の可能性）'; }
       for (const r of d.restBoxes) {
         const b = r.box;
-        if (r.stamp) continue;   // 印鑑は指示ではない
+        if (r.stamp && !r.margin) continue;   // 印鑑は指示ではない
         if (d.notes.some(n => n.rule && ov(n.box, b))) { add(p + 1, 'G', b); continue; }
-        const a = d.an.find(a => ov(b, a.box, 30));
-        if (!a) { add(p + 1, 'F', b); continue; }
+        const a = d.an.find(a => r.margin ? r.strokes.has(a.stroke) : ov(b, a.box, 30));
+        if (!a) { add(p + 1, 'F', b).margin = r.margin || undefined; continue; }
         add(p + 1, 'F2', b);
         // 指示箇所の項目に、何に直すかの書き込みを添える
-        const nb = noteBoxOf(r, a.box, d.w);
+        const [x, y] = d.leftOffset || [0, 0];
+        const pbox = noteBoxOf(r, shiftBox(a.box, x, y), d.w);
+        const nb = pbox && shiftBox(pbox, -x, -y);
         if (nb) for (const f of F) if (f.page === p + 1 && f.anchorRef === a && !f.noteBox) f.noteBox = nb;
       }
     });
@@ -10775,6 +10890,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     // 仕上がり(トンボ)の外にある項目に印を付ける(詳細設定で、ページ情報などを結果から外せるように)
     //   仕上がりは成果物のPDFに書かれた TrimBox(ページの外枠と同じなら外はない)。項目の成果物での枠が完全に外かを見る
     //   違う字の枠(pnboxes)があれば、そのすべてが外のものだけ(内側の字を含む項目は、外の項目として隠さない)
+    for (const f of F) {
+      const offset = P[f.page - 1]?.leftOffset;
+      if (!offset) continue;
+      for (const key of ['box', 'noteBox']) if (f[key]) f[key] = shiftBox(f[key], ...offset);
+      for (const key of ['pboxes', 'moreBoxes']) if (f[key]) f[key] = f[key].map(b => shiftBox(b, ...offset));
+    }
     const trims = new Map();
     for (const f of F) {
       const pg = pages[f.page - 1];
@@ -10829,7 +10950,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           const boxes = await PC.imageBoxes(doc, i - 1);
           const ann = await PC.annotations(doc, i - 1);
           if (!(ann.length && text.length)) {
-            mk = boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * a) ? 'scan' : 'digital';
+            if (PC.hasPaperImage(boxes, a)) mk = 'scan';
+            else mk = 'digital';
           }
         }
         chars += text.length;
@@ -11512,6 +11634,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   };
   //   項目の相手: 項目に旧版の所があればその旧版のページ、なければページの相手
   const itemFlip = f => {
+    if (f.margin) return null;
     if (f.old && f.old.M) { const o = (S.res.oldPages || [])[f.old.p]; if (o) return { url: o.url, w: o.w, h: o.h, M: f.old.M, label: '旧版' }; }
     return pageFlip(f.page - 1);
   };
@@ -11685,7 +11808,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         <div class="hd"><span class="pnum">${k + 1}</span><span class="selmark">選択中</span><span class="tag" title="${esc(todo)}">${esc(title)}</span><span class="todo ${f.cat === 'J' || f.rec || f.merge ? 'keep' : ''}">${esc(todo)}</span><span class="pg" title="${esc(pageLabel(f.page))}">p.${+f.page}${f.ref ? ' ' + esc(f.goneN && f.refs.length > 1 ? `${f.refs[0]}〜${f.refs[f.refs.length - 1]}` : f.refs ? f.refs.slice(0, 3).join('・') + (f.refs.length > 3 ? ' ほか' : '') : f.ref) : ''}</span></div>
         ${whatHtml(f)}${f.more ? `<div class="meta">同じ違いが全部で ${+f.more} か所あります（ページの表示で枠を確認）</div>` : ''}${f.vsOld && !f.fromOld ? `<div class="meta">旧版：${f.vsOld === 'same' ? (f.cat === 'T' ? '同じ（前回のまま。直っていない可能性）' : '同じ') : (f.cat === 'T' ? '旧版からも変わっています' : '旧版から変わっています（原稿にない変更）')}</div>` : ''}${f.goneN ? `<div class="meta" title="原稿のうち載せない部分なら OK にしてください">成果物に見当たらない${f.refs && f.refs.length ? '行' : 'まとまり'}が ${+f.goneN} 続いています${f.refs && f.refs.length ? `（${esc(f.refs[0])}〜${esc(f.refs[f.refs.length - 1])}）` : ''}</div>` : ''}${markOf(f)}
         ${itemFlip(f) ? `<div class="flipbar"><button class="btn small flipb" title="${esc(itemFlip(f).label)}と成果物を同じ所に重ねて、交互に表示します（キー：P）。ページの表示も同じように切り替わります">${S.flip ? 'パタパタを止める' : 'パタパタで見る'}</button></div>` : ''}
-        <div class="crops">${f.old ? '<figure><canvas data-side="O" width="300" height="130"></canvas><figcaption>旧版</figcaption></figure>' : ''}${f.newOnly ? '' : '<figure><canvas data-side="L" width="300" height="130"></canvas><figcaption>原稿</figcaption></figure>'}<figure><canvas data-side="R" width="300" height="130"></canvas><figcaption>成果物${f.approx ? '（およその位置）' : ''}</figcaption></figure>${f.noteBox ? '<figure class="note"><canvas data-side="N" width="300" height="80"></canvas><figcaption>赤字の書き込み</figcaption></figure>' : ''}</div>
+        <div class="crops">${f.old ? '<figure><canvas data-side="O" width="300" height="130"></canvas><figcaption>旧版</figcaption></figure>' : ''}${f.newOnly ? '' : '<figure><canvas data-side="L" width="300" height="130"></canvas><figcaption>原稿</figcaption></figure>'}${f.margin ? '' : `<figure><canvas data-side="R" width="300" height="130"></canvas><figcaption>成果物${f.approx ? '（およその位置）' : ''}</figcaption></figure>`}${f.noteBox ? '<figure class="note"><canvas data-side="N" width="300" height="80"></canvas><figcaption>赤字の書き込み</figcaption></figure>' : ''}</div>
         <div class="judge"><button class="btn small ${v.v === 'ok' ? 'on' : ''}" data-v="ok">OK</button><button class="btn small ${v.v === 'fix' ? 'on' : ''}" data-v="fix">要修正</button><button class="btn small ${v.v === 'hold' ? 'on' : ''}" data-v="hold">保留</button><input placeholder="メモ" value="${esc(v.memo || '')}" title="キー：1 OK・2 要修正・3 保留／↑↓ 前後の項目${itemFlip(f) ? '／P パタパタ／D 差分を赤で' : ''}"></div>
       </div>`;
     }).join('');
@@ -12145,7 +12268,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const img = x => (x && int(x.img) != null && urls[x.img] ? { url: urls[x.img], w: num(x.w), h: num(x.h) } : null);
     //   位置合わせ(パタパタ表示): 5つの数 [a, b, tx, ty, ay]。形が違えば使わない
     const m5 = M => (Array.isArray(M) && M.length === 5 && M.every(v => typeof v === 'number' && isFinite(v)) ? M.slice() : null);
-    const flipOf = fl => (fl && typeof fl === 'object' ? (int(fl.old) != null ? { old: int(fl.old), M: m5(fl.M) } : fl.src ? { src: true } : null) : null);
+    const flipOf = fl => (fl && typeof fl === 'object' ? (int(fl.old) != null ? { old: int(fl.old), M: m5(fl.M) } : fl.src ? { src: true, M: m5(fl.M) } : null) : null);
     const pages = r.pages.map(pg => { pg = pg && typeof pg === 'object' ? pg : {}; return { kind: str(pg.kind), q: int(pg.q) ?? -1, src: int(pg.src), label: pg.label == null ? null : str(pg.label), crop: box4(pg.crop), region: box4(pg.region), left: img(pg.left), right: img(pg.right), base: img(pg.base), flip: flipOf(pg.flip) }; });
     const P = Math.max(1, pages.length);
     //   (同じ所をまとめた項目の中の項目(parts)も、同じようにそろえる。中の項目の中には入れない)
@@ -12158,6 +12281,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if ('shape' in f) g.shape = !!f.shape;
       if ('guess' in f) g.guess = !!f.guess;
       if ('noteBox' in f) g.noteBox = box4(f.noteBox);
+      if (f.margin === true) g.margin = true;
       if ('segs' in f) g.segs = Array.isArray(f.segs) ? f.segs.filter(x => Array.isArray(x) && ['=', '-', '+'].includes(x[0])).map(x => [x[0], str(x[1])]) : [];
       if ('refs' in f) g.refs = Array.isArray(f.refs) ? f.refs.map(str) : [];
       if ('ins' in f) g.ins = Array.isArray(f.ins) ? pair(f.ins) : null;

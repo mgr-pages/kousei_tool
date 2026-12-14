@@ -76,11 +76,46 @@
     }
     return { A, inl: idx.filter(k => simErr(A, P, Q, k) < thr) };
   }
+  // 用紙と仕上がりの対応が分かるときは、その近傍で縦横の伸びとせん断も求める。
+  function refinePaper(seed, P, Q, w, h) {
+    const near = Math.hypot(w, h) * 0.02;
+    const idx = Array.from({ length: P.length / 2 }, (_, i) => i).filter(i => simErr(seed, P, Q, i) < near);
+    const r = ransacSim(P, Q, idx, 3, 5000, prng(20261026));
+    let A = r && r.inl.length >= 12 ? r.A : seed;
+    let hit = idx.filter(i => simErr(A, P, Q, i) < 3);
+    for (const tol of [near, 4]) {
+      const inl = idx.filter(i => simErr(A, P, Q, i) < tol);
+      if (inl.length < 12) break;
+      const mean = (a, k) => inl.reduce((sum, i) => sum + a[2 * i + k], 0) / inl.length;
+      const x = mean(P, 0), y = mean(P, 1), u = mean(Q, 0), v = mean(Q, 1);
+      let xx = 0, xy = 0, yy = 0, xu = 0, yu = 0, xv = 0, yv = 0;
+      for (const i of inl) {
+        const dx = P[2 * i] - x, dy = P[2 * i + 1] - y, du = Q[2 * i] - u, dv = Q[2 * i + 1] - v;
+        xx += dx * dx; xy += dx * dy; yy += dy * dy;
+        xu += dx * du; yu += dy * du; xv += dx * dv; yv += dy * dv;
+      }
+      const det = xx * yy - xy * xy;
+      if (det <= 0.01 * (xx + yy) ** 2) break;
+      const a = (yy * xu - xy * yu) / det, b = (xx * yu - xy * xu) / det;
+      const c = (yy * xv - xy * yv) / det, d = (xx * yv - xy * xv) / det;
+      if ([a, b, c, d].some((v, i) => Math.abs(v - seed[[0, 1, 3, 4][i]]) > 0.04 * Math.abs(seed[0]))) break;
+      const B = [a, b, u - a * x - b * y, c, d, v - c * x - d * y];
+      const next = idx.filter(i => simErr(B, P, Q, i) < 3);
+      if (next.length < hit.length) break;
+      A = B; hit = next;
+    }
+    return { A, ok: hit.length };
+  }
   // 文章が動いたページでは「動いた部分だけが合う重ね方」も候補になるため、候補を複数作り、
   // 文字のある範囲(左端・上端・右端)がいちばんよく重なるものを選ぶ(余白の位置は文章が動いても変わらない)
   //   dpi: スキャンの解像度(PDFは300で描画)。画像ファイルは不明なので、ページの幅で合わせる
-  PC.registerScan = (sc, ref, dpi) => {
-    const s = dpi ? PC.DPI / dpi : ref.w / sc.w, src = toMatRGBA(sc), sm = new cv.Mat();
+  PC.registerScan = (sc, ref, dpi, paper = null) => {
+    const nominal = dpi ? PC.DPI / dpi : paper ? paper.size[0] * PC.S / sc.w : ref.w / sc.w;
+    // 既知の印刷倍率を先に吸収して、点の照合と字形の比較で解像度をそろえる。
+    const printScale = paper ? PC.scaleOf(paper.M) : 1;
+    // 点の粗い座標で求めた倍率がほぼ等倍なら、再サンプリングの寸法を変えずに微調整を任せる。
+    const scale = Math.abs(printScale - 1) > 0.03 ? printScale : 1, s = nominal * scale;
+    const src = toMatRGBA(sc), sm = new cv.Mat();
     cv.resize(src, sm, new cv.Size(Math.round(sc.w * s), Math.round(sc.h * s)), 0, 0, cv.INTER_AREA);
     src.delete();
     const small = fromMatRGBA(sm); sm.delete();
@@ -104,7 +139,7 @@
     [g1, g2, orb, k1, k2, d1, d2, none].forEach(o => o.delete());
     const n = P.length / 2, rand = prng(20261026), hyps = [];
     let idx = [...Array(n).keys()];
-    for (let hN = 0; hN < 5 && idx.length >= 12; hN++) {
+    for (let hN = 0; !paper && hN < 5 && idx.length >= 12; hN++) {
       const r = ransacSim(P, Q, idx, 2.0, 5000, rand);
       if (!r) break;
       let cnt = 0; for (let k = 0; k < n; k++) if (simErr(r.A, P, Q, k) < 3.0) cnt++;
@@ -112,7 +147,10 @@
       const inl = new Set(r.inl); idx = idx.filter(k => !inl.has(k));
     }
     let A = [1, 0, 0, 0, 1, 0], ok = 0;
-    if (hyps.length) {
+    if (paper) {
+      const [a, b, x, y, d] = paper.M;
+      ({ A, ok } = refinePaper([a / scale, -b / scale, x, b / scale, d / scale, y], P, Q, ref.w, ref.h));
+    } else if (hyps.length) {
       const eR = inkExtent(ref), eS = inkExtent(small), top = Math.max(...hyps.map(h => h[0]));
       const miss = M => {
         if (!eR || !eS) return 0;
@@ -122,11 +160,21 @@
       const best = hyps.filter(h => h[0] >= 0.25 * top).reduce((p, q) => (miss(q[1]) < miss(p[1]) ? q : p));
       A = best[1]; ok = best[0];
     }
-    const M = cv.matFromArray(2, 3, cv.CV_64F, A), s2 = toMatRGBA(small), out = new cv.Mat();
-    cv.warpAffine(s2, out, M, new cv.Size(ref.w, ref.h), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
-    const W = fromMatRGBA(out);
+    let left = 0, top = 0, right = ref.w, bottom = ref.h;
+    if (paper) {
+      for (const [x, y] of [[0, 0], [small.w, 0], [small.w, small.h], [0, small.h]]) {
+        const u = A[0] * x + A[1] * y + A[2], v = A[3] * x + A[4] * y + A[5];
+        left = Math.min(left, Math.floor(u)); top = Math.min(top, Math.floor(v));
+        right = Math.max(right, Math.ceil(u)); bottom = Math.max(bottom, Math.ceil(v));
+      }
+    }
+    const M = cv.matFromArray(2, 3, cv.CV_64F, [A[0], A[1], A[2] - left, A[3], A[4], A[5] - top]), s2 = toMatRGBA(small), out = new cv.Mat();
+    cv.warpAffine(s2, out, M, new cv.Size(right - left, bottom - top), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
+    const aligned = fromMatRGBA(out);
     [M, s2, out].forEach(o => o.delete());
-    return { W, matched: ok, A, s };   // A: 縮めたスキャン(s 倍)の位置 → 修正後の位置
+    const sheet = paper ? { img: aligned, x: -left, y: -top } : null;
+    const W = sheet ? PC.crop(aligned, sheet.x, sheet.y, sheet.x + ref.w, sheet.y + ref.h) : aligned;
+    return { W, sheet, matched: ok, A, s };
   };
 
   // ---- 赤字の除去 ----

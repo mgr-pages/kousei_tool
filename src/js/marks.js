@@ -34,7 +34,7 @@
   };
 
   // 赤字から「どこを指しているか」を取り出す。引き出し線(行を突き抜けるだけの線・行間を走る線)は指示とみなさない
-  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S) => {
+  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S, keepStrokes = false) => {
     const used = new Uint8Array(W * H), out = [];
     const center = t => [Math.floor((t.box[0] + t.box[2]) / 2), Math.floor((t.box[1] + t.box[3]) / 2)];
     const px = pt => Math.max(1, Math.round(pt * scale));
@@ -191,6 +191,6 @@
       let best = -1, bc = 0; for (const [l, c] of [...cnt.entries()].sort((p, q) => p[0] - q[0])) if (c > bc) { bc = c; best = l; }
       a.stroke = best;
     }
-    return { an: out, used };
+    return { an: out, used, ...(keepStrokes ? { strokes: sc } : {}) };
   };
 })();

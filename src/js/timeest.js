@@ -25,7 +25,8 @@
           const boxes = await PC.imageBoxes(doc, i - 1);
           const ann = await PC.annotations(doc, i - 1);
           if (!(ann.length && text.length)) {
-            mk = boxes.some(b => (b[2] - b[0]) * (b[3] - b[1]) >= 0.7 * a) ? 'scan' : 'digital';
+            if (PC.hasPaperImage(boxes, a)) mk = 'scan';
+            else mk = 'digital';
           }
         }
         chars += text.length;

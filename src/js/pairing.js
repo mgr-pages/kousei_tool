@@ -8,6 +8,17 @@
   const inter = (a, b) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
   const diag = b => Math.hypot(b[2] - b[0], b[3] - b[1]);
 
+  // 両方向の包含を測る。逆方向は仕上がり枠を原稿の座標に戻して判定する。
+  function layoutFrame(T, paper, page, finish, minInside, allowMargin) {
+    const mapped = PC.mapBox(T, paper), back = PC.mapBox(PC.invT(T), finish);
+    const inside = inter(mapped, page) / Math.max(1, area(mapped));
+    const finishInside = inter(back, paper) / Math.max(1, area(back));
+    const margin = allowMargin && finishInside >= 0.95 && inside < 0.95;
+    const crop = !margin && inside >= minInside && inter(mapped, page) < 0.75 * area(page)
+      ? [Math.max(0, mapped[0]), Math.max(0, mapped[1]), Math.min(page[2], mapped[2]), Math.min(page[3], mapped[3])] : null;
+    return { fits: margin || inside >= minInside, margin, crop, inside, finishInside };
+  }
+
   const shrink = (img, w, h) => {
     const a = cv.matFromImageData(new ImageData(new Uint8ClampedArray(img.d), img.w, img.h)), b = new cv.Mat();
     cv.resize(a, b, new cv.Size(w, h), 0, 0, cv.INTER_AREA);
@@ -51,10 +62,15 @@
     const ft = an.length >= 2 ? PC.fitSimilarity(aP, aQ, an.map(x => x.n), 0.05 * dB, { mode: 'axis' }) : null;
     const nA = a.text ? a.text.chars.length : 0;
     const cover = xs => { if (!a.text) return 0; const c = new Uint8Array(nA); for (const x of xs) c.fill(1, x.i, x.i + x.n); return c.reduce((s, v) => s + v, 0); };
-    const spread = ks => ks.length ? diag(PC.union(ks.map(k => [...vis.P[k], ...vis.P[k]]))) / dA : 0;
+    const spread = (ks, points = vis.P, frame = dA) => ks.length ? diag(PC.union(ks.map(k => [...points[k], ...points[k]]))) / frame : 0;
     // 画像の手がかりは、原稿のページを10×10に分けたます目のうち、手がかりのあるます目の数で数える
     // (同じ写真が両方にあるだけで、その写真の手がかりがページ全体の対応を決めてしまわないように)
-    const cells = ks => new Set(ks.map(k => Math.min(9, Math.floor(vis.P[k][0] / a.w * 10)) * 10 + Math.min(9, Math.floor(vis.P[k][1] / a.h * 10)))).size;
+    const paper = [0, 0, a.w, a.h];
+    const cells = (ks, points = vis.P, frame = paper) => {
+      const [x0, y0, x1, y1] = frame;
+      return new Set(ks.map(k => Math.min(9, Math.floor((points[k][0] - x0) / (x1 - x0) * 10)) * 10
+        + Math.min(9, Math.floor((points[k][1] - y0) / (y1 - y0) * 10)))).size;
+    };
     const evalT = (T, how) => {
       const errV = k => { const p = PC.applyT(T, ...vis.P[k]); return Math.hypot(p[0] - vis.Q[k][0], p[1] - vis.Q[k][1]); };
       const errA = k => { const p = PC.applyT(T, ...aP[k]); return Math.hypot(p[0] - aQ[k][0], p[1] - aQ[k][1]); };
@@ -69,8 +85,16 @@
     const best = cands.reduce((x, y) => (y.score > x.score ? y : x));
     // 対応とみなす条件: 画像の手がかりがページの広い範囲で30以上そろう、または原稿の文字の4割以上(30字以上、3か所以上)が成果物の対応する位置にある
     //   (指示の書き込み1文だけが成果物の見出しと同じ、といった組を対応とみなさないように)。PDFどうしで2倍を超える拡大縮小はない
-    const okV = best.vIn.length >= 30 && spread(best.vIn) >= 0.25 && cells(best.vIn) >= 6, okT = best.txt >= 30 && best.txt >= 0.4 * nA && best.loose.length >= 3;
-    if (!(okV || okT) || (!a.image && (PC.scaleOf(best.T) < 0.5 || PC.scaleOf(best.T) > 2))) return null;
+    const finish = b.trim || pageB;
+    const frame = layoutFrame(best.T, paper, pageB, finish, nA >= 20 ? 0.9 : 0.7, a.paper);
+    const layoutPoints = frame.margin ? best.vIn.filter(k => {
+      const [x, y] = vis.Q[k];
+      return x >= finish[0] && x <= finish[2] && y >= finish[1] && y <= finish[3];
+    }) : best.vIn;
+    const across = frame.margin ? spread(layoutPoints, vis.Q, diag(finish)) : spread(layoutPoints);
+    const coveredCells = frame.margin ? cells(layoutPoints, vis.Q, finish) : cells(layoutPoints);
+    const okV = layoutPoints.length >= 30 && across >= 0.25 && coveredCells >= 6, okT = best.txt >= 30 && best.txt >= 0.4 * nA && best.loose.length >= 3;
+    if (!(okV || okT) || (!a.image && !frame.margin && (PC.scaleOf(best.T) < 0.5 || PC.scaleOf(best.T) > 2))) return null;
     const { T, vIn, loose } = best;
     // 原稿で手がかりのある範囲(手がかりを含む画像は画像全体) → 成果物での範囲
     const pts = [...vIn.map(k => vis.P[k]), ...loose.flatMap(x => a.text.chars.slice(x.i, x.i + x.n).map(c => PC.center(c.box)))];
@@ -79,8 +103,8 @@
     const m = 0.02 * dA, srcE = [src[0] - m, src[1] - m, src[2] + m, src[3] + m];
     const reg = PC.mapBox(T, srcE), region = [Math.max(0, reg[0]), Math.max(0, reg[1]), Math.min(b.w, reg[2]), Math.min(b.h, reg[3])];
     if (area(region) < 0.03 * area(pageB)) return null;
-    // 同じレイアウト(原稿のページ全体が成果物のページの中にほぼそのまま収まり、内容の位置もそろう)か
-    const pageMap = PC.mapBox(T, [0, 0, a.w, a.h]), inside = inter(pageMap, pageB) / Math.max(1, area(pageMap)), s = PC.scaleOf(T);
+    // 用紙と仕上がりがどちらかの方向で収まり、内容の位置もそろうか
+    const { inside, finishInside } = frame, s = PC.scaleOf(T);
     //   文字データのある原稿: 原稿の文字の半分以上が、ほぼ同じ位置(ページの対角の1.2%以内)にある、または見た目の手がかりが100以上そろう
     //   (赤字で文章が送られたページは、文字の位置がずれるため)
     //   スキャン(文字データなし): 画像の手がかりが40以上そろう(文章が動いたページは、手がかりがページの一部に偏り、
@@ -94,15 +118,14 @@
       }
       return ok.reduce((n, v) => n + v, 0);
     };
-    const same = nA >= 20 ? inside >= 0.9 && (a.image || Math.abs(s - 1) < 0.06) && Math.abs(PC.aspectOf(T) - 1) < 0.05 && (tightChars() >= 0.5 * nA || (vIn.length >= 100 && spread(vIn) >= 0.3))
-      : inside >= 0.7 && (a.image || Math.abs(s - 1) < 0.1) && vIn.length >= 40;
+    const same = nA >= 20 ? frame.fits && (a.image || Math.abs(s - 1) < 0.06) && Math.abs(PC.aspectOf(T) - 1) < 0.05 && (tightChars() >= 0.5 * nA || (vIn.length >= 100 && spread(vIn) >= 0.3))
+      : frame.fits && (a.image || frame.margin || Math.abs(s - 1) < 0.1) && layoutPoints.length >= 40;
     const Tt = cands.find(c => c.how === 'text'), Tv = cands.find(c => c.how === 'image');
-    if (window.__pcDebug) (PC._pairDbg = PC._pairDbg || []).push({ vis: vIn.length, nv: vis.P.length, spread: +spread(vIn).toFixed(2), s: +s.toFixed(3), inside: +inside.toFixed(2), nA, tight: nA ? tightChars() : 0, how: best.how, same });
+    if (window.__pcDebug) (PC._pairDbg = PC._pairDbg || []).push({ vis: vIn.length, nv: vis.P.length, spread: +spread(vIn).toFixed(2), s: +s.toFixed(3), inside: +inside.toFixed(2), finishInside: +finishInside.toFixed(2), margin: frame.margin, nA, tight: nA ? tightChars() : 0, how: best.how, same });
     return {
       T, how: best.how, score: best.score, vis: vIn.length, txt: best.txt, region, src: srcE, same,
       Tt: Tt && Tt.txt >= 0.4 * nA ? Tt.T : null, Tv: Tv && Tv.vIn.length >= 30 ? Tv.T : null,
-      // 原稿のページが成果物のページの一部(見開きの片側など)に当たるときだけ、その部分を切り出して比べる
-      crop: same && inter(pageMap, pageB) < 0.75 * area(pageB) ? [Math.max(0, pageMap[0]), Math.max(0, pageMap[1]), Math.min(b.w, pageMap[2]), Math.min(b.h, pageMap[3])] : null,
+      crop: same ? (frame.margin ? b.trim : frame.crop) : null, margin: same && frame.margin,
     };
   }
 
@@ -175,7 +198,7 @@
     const N = await cluesOf(async q => {
       const img = await PC.renderPage(newDoc, q, VDPI, false), t = await PC.pageText(newDoc, q);
       await relax(newDoc);
-      return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null };
+      return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, trim: PC.trimOf(t) };
     }, newDoc.numPages, k => progress(`成果物 ${k + 1}/${newDoc.numPages} ページの特徴を読み取り`, wN * (k + 1) / tot));
     const M = await cluesOf(async p => {
       const it = src.page(p);
@@ -183,10 +206,10 @@
       if (it.doc) {
         const img = await PC.renderPage(it.doc, it.i, VDPI, false), t = await PC.pageText(it.doc, it.i), images = await PC.imageBoxes(it.doc, it.i);
         await relax(it.doc);
-        return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, image: false, images };
+        return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, image: false, paper: name === '原稿' && !t.chars.length && PC.hasPaperImage(images, t.w * t.h), images };
       }
       const { img } = await src.image(p), k = 1000 / Math.max(img.w, img.h), small = shrink(img, Math.round(img.w * k), Math.round(img.h * k));
-      return { w: small.w * PT, h: small.h * PT, orb: orbOf(small), text: null, image: true };
+      return { w: small.w * PT, h: small.h * PT, orb: orbOf(small), text: null, image: true, paper: true };
     }, src.numPages, k => progress(`${name} ${k + 1}/${src.numPages} ページの特徴を読み取り`, (wN * newDoc.numPages + cumS[k + 1]) / tot));
     // 候補: ページの数が同じなら、まず同じ番号どうし(同じレイアウトと確かめられれば、ほかとは比べない)
     const cand = [], done = new Set();
@@ -215,6 +238,6 @@
       r.qs = cand.filter(c => c.p === p).sort((x, y) => y.score - x.score || x.q - y.q).map(c => ({ q: c.q, score: c.score, region: c.region }));
     });
     [...M, ...N].forEach(x => { if (x.orb) x.orb.des.delete(); });
-    return res.map(r => r.q < 0 ? r : { q: r.q, T: r.T, Tt: r.Tt, Tv: r.Tv, region: r.region, src: r.src, same: r.same, crop: r.crop, score: r.score, how: r.how, vis: r.vis, txt: r.txt, free: !!r.free, qs: r.qs || null });
+    return res.map((r, p) => r.q < 0 ? { ...r, noSourceText: !M[p].text } : { q: r.q, noSourceText: !M[p].text, margin: r.margin, paper: [M[p].w, M[p].h], T: r.T, Tt: r.Tt, Tv: r.Tv, region: r.region, src: r.src, same: r.same, crop: r.crop, score: r.score, how: r.how, vis: r.vis, txt: r.txt, free: !!r.free, qs: r.qs || null });
   };
 })();
