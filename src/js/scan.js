@@ -402,6 +402,27 @@
   // 赤字を消した跡(にじみ)で離れた文字どうしがつながらないよう、赤字のまわり(zone)を除いてブロックを作る。
   // ブロックの向き(横組み・縦組み)と読む順番は、重なる修正後のブロックに合わせる(余白の書き込みなどで変わらないように)。
   // 修正後のどのブロックにも重ならないブロック(余白の書き込み、修正後で消えた文章)は最後に読む
+  // スキャンで途切れた細い罫も、成果物で同じ場所を通る長い線から識別する。
+  // 線の両脇まで続くインクは字形になり得るため、字形マスクに残す。
+  function scanRules(N, O, ink) {
+    const { w, h } = N, ref = PC.gray(N), scan = PC.gray(O);
+    const mask = new Uint8Array(w * h);
+    for (const [stride, kw, kh] of [[w, 120, 1], [1, 1, 120]]) {
+      const narrow = new Uint8Array(w * h);
+      const contrast = (img, i, d) => Math.min(img[i - d], img[i + d]) - img[i];
+      const delta = 3 * stride;
+      for (let y = 3; y < h - 3; y++) for (let x = 3; x < w - 3; x++) {
+        const i = y * w + x;
+        if (contrast(ref, i, delta) >= 12) narrow[i] = 1;
+      }
+      const ruled = morph(narrow, w, h, 'open', kw, kh);
+      for (let i = delta; i < ink.length - delta; i++) {
+        if (!ink[i] || contrast(scan, i, delta) < 12) continue;
+        if (ruled[i] || ruled[i - stride] || ruled[i + stride] || ruled[i - 2 * stride] || ruled[i + 2 * stride]) mask[i] = 1;
+      }
+    }
+    return mask;
+  }
   function guided(O, oink, nb, zone, w, h) {
     const nlab = nb.lab, bOf = new Map(nb.map((b, k) => [b.cid, k])), gi = new Uint8Array(oink.length);
     for (let i = 0; i < gi.length; i++) gi[i] = oink[i] && !zone[i] ? 1 : 0;
@@ -474,7 +495,12 @@
       // 赤ペンのにじみが届く範囲(印刷の赤のまわりは除く)
       const far = morph(core, w, h, 'dilate', 21, 21), prd = morph(pr, w, h, 'dilate', 7, 7);
       this.halo = new Uint8Array(w * h); for (let i = 0; i < far.length; i++) this.halo[i] = far[i] && !prd[i] ? 1 : 0;
-      const oink = PC.textInk(O); this.oink = oink; this.oblocks = PC.blocks(O, oink);
+      const oink = PC.textInk(O);
+      if (!this.digital) {
+        const lines = scanRules(N, O, oink);
+        for (let i = 0; i < oink.length; i++) if (lines[i]) oink[i] = 0;
+      }
+      this.oink = oink; this.oblocks = PC.blocks(O, oink);
       // 修正後の描画を、スキャンの紙の色・文字の黒に合わせる(赤字のまわりは測らない)
       const nink = PC.textInk(N), nb = PC.blocks(N, nink, true), tO = region(this.oblocks, w, h), avoid = morph(core, w, h, 'dilate', 15, 15);
       this.nblocks = nb;
@@ -514,11 +540,67 @@
         await PC.tick();
       }
       if (best[1] !== this.sg || best[2] !== this.gm) { this.sg = best[1]; this.gm = best[2]; await this.run(false, step, 0.6, 1); }
+      this.originalOrder = null;
       return this;
+    }
+    // 独立した行・列の読み順は、走査画像でブロックが結合・分割すると変わる。
+    // 同じ位置にある字形から読み順の逆転を確認できた場合は、成果物の行を共通の区切りにする。
+    spatialGroups(oids, nids) {
+      const { ot, nt, ol, nl } = this;
+      const byId = new Map();
+      nids.forEach((id, j) => {
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push(j);
+      });
+      const nearest = (box, js) => {
+        const [x, y] = PC.center(box);
+        let best = -1, distance = Infinity;
+        for (const j of js) {
+          const b = nt[j].box, [u, v] = PC.center(b);
+          const dx = Math.abs(x - u), dy = Math.abs(y - v);
+          if (dx > (box[2] - box[0] + b[2] - b[0]) / 2 + 3 ||
+              dy > (box[3] - box[1] + b[3] - b[1]) / 2 + 3) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < distance) { best = j; distance = d; }
+        }
+        return best;
+      };
+      let previous = -1, aligned = 0, reversed = 0;
+      ot.forEach((t, i) => {
+        if (this.of[i].mask) return;
+        const j = nearest(t.box, byId.get(oids[i]) || []);
+        if (j < 0) return;
+        aligned++;
+        if (previous > j && nt[previous].line !== nt[j].line) reversed++;
+        previous = j;
+      });
+      if (aligned < Math.min(ot.length, nt.length) / 2 || reversed < 2) return null;
+      const ref = [...nt.keys()], groups = nl.map(l => ({ oi: [], nj: l.toks }));
+      const unmatched = new Map();
+      ot.forEach((t, i) => {
+        const j = nearest(t.box, ref);
+        if (j >= 0) groups[nt[j].line].oi.push(i);
+        else {
+          if (!unmatched.has(t.line)) unmatched.set(t.line, { oi: [], nj: [] });
+          unmatched.get(t.line).oi.push(i);
+        }
+      });
+      const order = (indices, toks, vert) => {
+        const ax = vert ? 1 : 0;
+        return indices.sort((i, j) => toks[i].box[ax] - toks[j].box[ax]);
+      };
+      return [...groups, ...unmatched.values()].filter(g => g.oi.length || g.nj.length).map(g => ({
+        oi: order(g.oi, ot, g.nj.length ? nl[nt[g.nj[0]].line].vert : ol[ot[g.oi[0]].line].vert),
+        nj: g.nj,
+      }));
     }
     async run(first, step, f0, f1) {
       const { w, h } = this, at = f => f0 + (f1 - f0) * f;
       step('字形を照合しています', at(0)); await PC.tick();
+      if (this.originalOrder) {
+        Object.assign(this, this.originalOrder);
+        this.originalOrder = null;
+      }
       this.Nsf = blurF3(this.Nt.d, w, h, this.sg);
       const sim = toU8(this.Nsf, w, h), sink = PC.textInk(sim);
       this.sim = sim;
@@ -547,7 +629,41 @@
         if (i % 60 === 59) { step('字形を照合しています', at(0.1 + 0.5 * i / this.of.length)); await PC.tick(); }
       }
       this.protos = protos; this.oids = oids; this.nids = nids;
-      const firstOps = PC.opcodes(oids, nids);
+      const groups = this.digital ? null : this.spatialGroups(oids, nids);
+      let firstOps;
+      this.spatial = null;
+      if (groups) {
+        const O = groups.flatMap(g => g.oi), N = groups.flatMap(g => g.nj);
+        this.originalOrder = { ot: this.ot, of: this.of, ol: this.ol, instructed: this.instructed };
+        const remap = (order, lines) => {
+          const rank = new Map(order.map((k, i) => [k, i]));
+          return lines.map(l => ({ ...l, toks: l.toks.map(k => rank.get(k)) }));
+        };
+        this.ol = remap(O, this.ol);
+        this.nl = remap(N, this.nl);
+        this.ot = O.map(i => this.ot[i]);
+        this.of = O.map(i => this.of[i]);
+        this.obest = O.map(i => this.obest[i]);
+        this.oids = O.map(i => oids[i]);
+        this.nids = N.map(j => nids[j]);
+        this.instructed = new Set(O.flatMap((i, k) => this.instructed.has(i) ? [k] : []));
+        this.nt = N.map(j => this.nt[j]);
+        this.nf = N.map(j => this.nf[j]);
+        const rank = new Map(N.map((j, k) => [j, k]));
+        this.protos = protos.map(p => ({ ...p, j: rank.get(p.j) }));
+        this.cache.clear();
+        let i = 0, j = 0;
+        this.spatial = [];
+        firstOps = groups.flatMap(g => {
+          this.spatial.push({ oi: [i, i + g.oi.length], nj: [j, j + g.nj.length] });
+          const ops = PC.opcodesBy(g.oi.length, g.nj.length, (x, y) =>
+            this.nearGlyph(i + x, j + y) && oids[g.oi[x]] === nids[g.nj[y]])
+            .map(([tag, a, b, c, d]) => [tag, a + i, b + i, c + j, d + j]);
+          i += g.oi.length;
+          j += g.nj.length;
+          return ops;
+        });
+      } else firstOps = PC.opcodes(oids, nids);
       // 行ごとの雑音の大きさ(1回目で同じとした字どうしの差の中央値)。基準はその2.6倍(35〜tolL)
       const per = new Map();
       for (const [tag, i1, i2, j1] of firstOps) if (tag === 'equal') for (let q = 0; q < i2 - i1; q++) {
@@ -568,7 +684,12 @@
       }
     }
     th(i) { const l = this.ot[i].line; return this.thr.has(l) ? this.thr.get(l) : this.thrDef; }
+    nearGlyph(i, j) {
+      const a = this.ot[i].box, b = this.nt[j].box, L = this.nl[this.nt[j].line];
+      return PC.gap(a, b) <= (L.vert ? b[2] - b[0] : b[3] - b[1]);
+    }
     same(i, j) {
+      if (this.spatial && !this.nearGlyph(i, j)) return false;
       const a = this.of[i], b = this.nf[j];
       if (Math.abs(a.h - b.h) > 3 || Math.abs(a.w - b.w) > 3) return false;
       return this.cmp(i, j) < (a.mask && this.instructed.has(i) ? this.tolM : this.th(i));
@@ -678,10 +799,12 @@
       ops.forEach(([tag, i1, i2, j1, j2]) => {
         if (tag === 'equal') return;
         const c = { tag, oi: [i1, i2], nj: [j1, j2], pj: j1 > 0 ? j1 - 1 : null, obox: i2 > i1 ? union(ot.slice(i1, i2).map(t => t.box)) : null, nbox: j2 > j1 ? union(nt.slice(j1, j2).map(t => t.box)) : null };
+        if (this.spatial) c.group = this.spatial.find(g => i1 >= g.oi[0] && i2 <= g.oi[1] && j1 >= g.nj[0] && j2 <= g.nj[1] &&
+          (i1 < i2 || j1 < j2));
         c.hw = i2 > i1 && j2 === j1 && ot.slice(i1, i2).every((t, k) => hw.has(i1 + k));
         c.heavy = this.ops.some((o, q) => drop.has(q) && o[1] === i1 && o[2] === i2 && o[3] === j1 && o[4] === j2);
         const p = out[out.length - 1];   // 同じ行で1字以内に隣り合う候補はまとめる(書き込みどうし・それ以外どうしだけ)
-        if (p && p.hw === c.hw && i1 - p.oi[1] <= 1 && j1 - p.nj[1] <= 1 && p.oi[1] > 0 && i1 < ot.length && ot[i1].line === ot[p.oi[1] - 1].line) {
+        if (p && p.group === c.group && p.hw === c.hw && i1 - p.oi[1] <= 1 && j1 - p.nj[1] <= 1 && p.oi[1] > 0 && i1 < ot.length && ot[i1].line === ot[p.oi[1] - 1].line) {
           p.oi = [p.oi[0], i2]; p.nj = [p.nj[0], j2]; p.tag = 'replace'; p.heavy = p.heavy && c.heavy;
           p.obox = union([p.obox, c.obox].filter(Boolean)); p.nbox = union([p.nbox, c.nbox].filter(Boolean));
         } else out.push(c);
@@ -713,7 +836,7 @@
         if (dl && dr && Math.abs(dl[ax] - dr[ax]) > 0.4 * em) return no(`前後のずれが違う ${dl} ${dr}`);
         // ずれの見込みは複数試す(前後の字の対応がずれていることがあるため): 前後の字のずれ・区間どうしの重なり・ずれなし
         const bases = [dl, dr, [0, 0]];
-        if (i1 < i2) { const ob = union(ot.slice(i1, i2).map(t => t.box)), nb = union(js.map(j => nt[j].box)); bases.push([ob[0] - nb[0], ob[1] - nb[1]]); }
+        if (!c.group && i1 < i2) { const ob = union(ot.slice(i1, i2).map(t => t.box)), nb = union(js.map(j => nt[j].box)); bases.push([ob[0] - nb[0], ob[1] - nb[1]]); }
         let at = null;
         for (const b0 of bases) { if (!b0) continue; const r = this.locate(js, b0); if (r && (!at || r[2] < at[2])) at = r; }
         if (!at) return no('位置が見つからない');
@@ -773,14 +896,14 @@
       this.removed = [];
       // 残った候補は、隣り合う候補(間に対応した字が1つ以下。2段目で消えたものも含む)とまとめても確かめる
       // (字の切れ方の違いで、ずれが前後の候補に分かれることがあるため)
-      const near = (p, q) => !p.hw && !q.hw && q.oi[0] - p.oi[1] <= 1 && q.nj[0] - p.nj[1] <= 1;
+      const near = (p, q) => p.group === q.group && !p.hw && !q.hw && q.oi[0] - p.oi[1] <= 1 && q.nj[0] - p.nj[1] <= 1;
       all.forEach((c, k) => {
         if (ok[k] || c.hw) return;
         for (let span = 1; span <= 3 && !ok[k]; span++) for (let a = k - span; a <= k && !ok[k]; a++) {
           const b = a + span; if (a < 0 || b >= all.length) continue;
           let linked = true; for (let q = a; q < b; q++) if (!near(all[q], all[q + 1])) linked = false;
           if (!linked) continue;
-          const why = this.verify({ tag: 'replace', oi: [all[a].oi[0], all[b].oi[1]], nj: [all[a].nj[0], all[b].nj[1]] });
+          const why = this.verify({ tag: 'replace', group: all[a].group, oi: [all[a].oi[0], all[b].oi[1]], nj: [all[a].nj[0], all[b].nj[1]] });
           if (why) ok[k] = why + '（前後の候補とまとめて確認）';
         }
       });

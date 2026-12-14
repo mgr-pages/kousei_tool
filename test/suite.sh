@@ -21,6 +21,31 @@
 #   入れる試験(test/realcheck)の成績を出す
 #   bash test/suite.sh テストデータのフォルダ 正解表(gt.json) 採点スクリプト(evaluate.py) 出力フォルダ
 set -u
+# Node だけで動作する回帰試験。ブラウザを使う一式からも同じ試験を呼ぶ。
+node_regressions() {
+  regressions=(
+    test/annotvar/boundaries.cjs test/annotvar/scale.cjs
+    test/annotvar/image-operators.cjs test/coverage/check.cjs
+    test/mergevar/occurrences.cjs test/textvar/lines.cjs
+    test/echeck/dictionary.cjs test/echeck/dates.cjs test/jcheck/dates.cjs test/jcheck/trim-slug.cjs
+    test/result/parts.cjs test/result/frames.cjs test/wide-scan/check.cjs test/table-scan/check.cjs
+  )
+  stage_b_ok=0
+  for script in "${regressions[@]}"; do
+    if output=$(node "$script" 2>&1); then
+      stage_b_ok=$((stage_b_ok + 1))
+    else
+      printf '%s\n%s\n' "$script" "$output" >&2
+    fi
+  done
+  printf '回帰試験: %s/%s OK\n' "$stage_b_ok" "${#regressions[@]}"
+  if [ "$stage_b_ok" -ne "${#regressions[@]}" ]; then return 1; fi
+}
+if [ "${1:-}" = --node ]; then
+  cd "$(dirname "$0")/.." || exit 1
+  node_regressions && node test/timeest/check.cjs
+  exit $?
+fi
 DATA=$1; GT=$2; EVAL=$3; OUT=$4
 cd "$(dirname "$0")/.." && mkdir -p "$OUT"
 run() { node test/run.js "$1" "$2" "$OUT/$3.json" > "$OUT/$3.log" 2>&1; }
@@ -211,23 +236,6 @@ annot_status=$?
 python3 test/timeest/check.py "$OUT"
 time_status=$?
 
-# 段階Bの回帰試験は全件実行し、失敗した試験の名前を表示する。
-regressions=(
-  test/annotvar/boundaries.cjs test/annotvar/scale.cjs
-  test/annotvar/image-operators.cjs test/coverage/check.cjs
-  test/mergevar/occurrences.cjs test/textvar/lines.cjs
-  test/echeck/dictionary.cjs test/echeck/dates.cjs test/jcheck/dates.cjs test/jcheck/trim-slug.cjs
-  test/result/parts.cjs test/result/frames.cjs test/wide-scan/check.cjs
-)
-stage_b_ok=0
-for script in "${regressions[@]}"; do
-  if output=$(node "$script" 2>&1); then
-    stage_b_ok=$((stage_b_ok + 1))
-  else
-    printf '%s\n%s\n' "$script" "$output" >&2
-  fi
-done
-printf '回帰試験: %s/%s OK\n' "$stage_b_ok" "${#regressions[@]}"
-if [ "$stage_b_ok" -ne "${#regressions[@]}" ]; then exit 1; fi
+node_regressions || exit $?
 if [ "$annot_status" -ne 0 ]; then exit "$annot_status"; fi
 exit "$time_status"

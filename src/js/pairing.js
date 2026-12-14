@@ -126,6 +126,7 @@
       T, how: best.how, score: best.score, vis: vIn.length, txt: best.txt, region, src: srcE, same,
       Tt: Tt && Tt.txt >= 0.4 * nA ? Tt.T : null, Tv: Tv && Tv.vIn.length >= 30 ? Tv.T : null,
       crop: same ? (frame.margin ? b.trim : frame.crop) : null, margin: same && frame.margin,
+      finishOnPaper: same && frame.margin ? PC.mapBox(PC.invT(T), finish) : null,
     };
   }
 
@@ -213,7 +214,7 @@
     }, src.numPages, k => progress(`${name} ${k + 1}/${src.numPages} ページの特徴を読み取り`, (wN * newDoc.numPages + cumS[k + 1]) / tot));
     // 候補: ページの数が同じなら、まず同じ番号どうし(同じレイアウトと確かめられれば、ほかとは比べない)
     const cand = [], done = new Set();
-    if (src.numPages === newDoc.numPages) for (let p = 0; p < src.numPages; p++) { const r = pairOf(M[p], N[p]); if (r && r.same) { cand.push({ p, q: p, ...r }); done.add(p); } }
+    if (src.numPages === newDoc.numPages) for (let p = 0; p < src.numPages; p++) { const r = pairOf(M[p], N[p]); if (r && r.same && !r.margin) { cand.push({ p, q: p, ...r }); done.add(p); } }
     for (let p = 0; p < src.numPages; p++) {
       if (done.has(p)) continue;
       for (let q = 0; q < newDoc.numPages; q++) { const r = pairOf(M[p], N[q]); if (r) cand.push({ p, q, ...r }); }
@@ -224,7 +225,17 @@
     //   (似た原稿が何ページもあるとき、隣の原稿ページがすでにどれかの成果物ページに決まっているものを少し優先する)
     const res = Array.from({ length: src.numPages }, () => ({ q: -1 }));
     const clash = (x, y) => x.q === y.q && inter(x.region, y.region) >= 0.5 * Math.min(area(x.region), area(y.region));
-    const left = cand.slice();
+    // 離れた位置に異なる仕上がりが二つ入る画像は、一枚を一ページとして照合できない。
+    const imposed = new Set();
+    const sheets = new Map();
+    for (const c of cand) {
+      if (!c.finishOnPaper) continue;
+      if (!sheets.has(c.p)) sheets.set(c.p, []);
+      const samePaper = sheets.get(c.p);
+      if (samePaper.some(d => d.q !== c.q && inter(d.finishOnPaper, c.finishOnPaper) === 0)) imposed.add(c.p);
+      samePaper.push(c);
+    }
+    const left = cand.filter(c => !imposed.has(c.p));
     while (left.length) {
       const near = c => res.some((r, p) => r.q >= 0 && Math.abs(p - c.p) === 1) ? 1.1 : 1;
       left.sort((x, y) => y.score * near(y) - x.score * near(x) || x.p - y.p || x.q - y.q);
@@ -238,6 +249,6 @@
       r.qs = cand.filter(c => c.p === p).sort((x, y) => y.score - x.score || x.q - y.q).map(c => ({ q: c.q, score: c.score, region: c.region }));
     });
     [...M, ...N].forEach(x => { if (x.orb) x.orb.des.delete(); });
-    return res.map((r, p) => r.q < 0 ? { ...r, noSourceText: !M[p].text } : { q: r.q, noSourceText: !M[p].text, margin: r.margin, paper: [M[p].w, M[p].h], T: r.T, Tt: r.Tt, Tv: r.Tv, region: r.region, src: r.src, same: r.same, crop: r.crop, score: r.score, how: r.how, vis: r.vis, txt: r.txt, free: !!r.free, qs: r.qs || null });
+    return res.map((r, p) => r.q < 0 ? { ...r, imposed: imposed.has(p), noSourceText: !M[p].text } : { q: r.q, noSourceText: !M[p].text, margin: r.margin, paper: [M[p].w, M[p].h], T: r.T, Tt: r.Tt, Tv: r.Tv, region: r.region, src: r.src, same: r.same, crop: r.crop, score: r.score, how: r.how, vis: r.vis, txt: r.txt, free: !!r.free, qs: r.qs || null });
   };
 })();

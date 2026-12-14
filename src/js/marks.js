@@ -168,9 +168,11 @@
       for (const [ax, ay] of apexes(fl, ra.w, ra.h, h)) found.push([ax, above[0] + ra.h - 1 - ay]);
       for (const [ax, gy] of found) {
         const gx = ax + xa;
-        let k = l.toks.find(k => (toks[k].box[0] + toks[k].box[2]) / 2 > gx); if (k === undefined) k = l.toks[l.toks.length - 1] + 1;
+        const next = l.toks.findIndex(k => (toks[k].box[0] + toks[k].box[2]) / 2 > gx);
+        const index = next < 0 ? l.toks.length : next;
+        const before = l.toks[index - 1], after = l.toks[index], k = after ?? before + 1;
         const dx = Math.min(px(4.32), h * 0.6), dy = Math.min(px(3.6), h * 0.5);
-        out.push({ kind: 'insert', at: k, how: '挿入記号', box: [gx - dx, gy - dy, gx + dx, gy + dy] });
+        out.push({ kind: 'insert', at: k, before, after, how: '挿入記号', box: [gx - dx, gy - dy, gx + dx, gy + dy] });
       }
     }
     // 4) 画像の上の赤(囲み以外): 縁を突き抜ける・縁から入るだけの細い線は除く

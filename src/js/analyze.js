@@ -180,6 +180,10 @@
   function describe(ch, ot, ol, nt, nl, oc, nc) {
     const tt = (cs, T, a, b) => { let s = ''; for (let k = Math.max(0, a); k < Math.min(T.length, b); k++) s += tokText(cs, T[k].box); return s; };
     for (const c of ch) {
+      if (c.group) {
+        c.obox ||= c.nbox;
+        c.nbox ||= c.obox;
+      }
       if (!c.obox) { const k = Math.max(0, c.oi[0] - 1), b = ot[k].box; c.obox = ol[ot[k].line].vert ? [b[0], b[3] - 3, b[2], b[3] + 3] : [b[2] - 3, b[1], b[2] + 3, b[3]]; }
       if (!c.nbox && (c.pj !== null || c.nj[0] < nt.length)) {
         if (c.pj !== null) { const b = nt[c.pj].box; c.nbox = nl[nt[c.pj].line].vert ? [b[0], b[3] - 3, b[2], b[3] + 3] : [b[2] - 3, b[1], b[2] + 3, b[3]]; }
@@ -187,10 +191,11 @@
       }
       c.kind = 'text';
       c.before = tt(oc, ot, c.oi[0], c.oi[1]); c.after = tt(nc, nt, c.nj[0], c.nj[1]);
-      c.show = `${tt(oc, ot, c.oi[0] - 1, c.oi[1] + 1)}→${tt(nc, nt, c.nj[0] - 1, c.nj[1] + 1)}`;
+      const context = (cs, toks, range, group) => tt(cs, toks, Math.max(range[0] - 1, group?.[0] ?? 0), Math.min(range[1] + 1, group?.[1] ?? toks.length));
+      c.show = `${context(oc, ot, c.oi, c.group?.oi)}→${context(nc, nt, c.nj, c.group?.nj)}`;
       c.nline = nl.filter(l => l.toks.length && c.nbox && ov(l.box, c.nbox)).map(l => tt(nc, nt, l.toks[0], l.toks[l.toks.length - 1] + 1)).join('');
       const A = tokChars(oc, ot, c.oi[0], c.oi[1]), B = tokChars(nc, nt, c.nj[0], c.nj[1]);
-      if (A.length || B.length) c.diff = pinDiff(A, B, tokChars(oc, ot, c.oi[0] - 6, c.oi[0]), tokChars(oc, ot, c.oi[1], c.oi[1] + 6));   // 文字データがなければ作らない
+      if (A.length || B.length) c.diff = pinDiff(A, B, tokChars(oc, ot, Math.max(c.oi[0] - 6, c.group?.oi[0] ?? 0), c.oi[0]), tokChars(oc, ot, c.oi[1], Math.min(c.oi[1] + 6, c.group?.oi[1] ?? ot.length)));   // 文字データがなければ作らない
     }
   }
   // 指示に使われなかった赤字のまとまり(注記・印鑑など)
@@ -574,7 +579,7 @@
     const out = [];
     for (const c of ch.slice().sort((p, q) => p.oi[0] - q.oi[0] || p.nj[0] - q.nj[0])) {
       const q = out[out.length - 1];
-      if (q && c.oi[0] >= q.oi[1] && c.nj[0] >= q.nj[1] && c.oi[0] - q.oi[1] <= 6 && c.nj[0] - q.nj[1] <= 6 && q.oi[1] > 0 && ot[c.oi[0]] && ot[q.oi[1] - 1] && ot[c.oi[0]].line === ot[q.oi[1] - 1].line) {
+      if (q && q.group === c.group && c.oi[0] >= q.oi[1] && c.nj[0] >= q.nj[1] && c.oi[0] - q.oi[1] <= 6 && c.nj[0] - q.nj[1] <= 6 && q.oi[1] > 0 && ot[c.oi[0]] && ot[q.oi[1] - 1] && ot[c.oi[0]].line === ot[q.oi[1] - 1].line) {
         const mo = lab(oc, ot, q.oi[1], c.oi[0]), mn = lab(nc, nt, q.nj[1], c.nj[0]);
         if (num(mo) && num(mn) && dig(lab(oc, ot, ...q.oi) + lab(nc, nt, ...q.nj)) && dig(lab(oc, ot, ...c.oi) + lab(nc, nt, ...c.nj))) {
           q.oi = [q.oi[0], c.oi[1]]; q.nj = [q.nj[0], c.nj[1]]; q.tag = 'replace'; q.pj = null;
@@ -958,7 +963,7 @@
       r.margin = r.px.some(i => i % Wp < x || i % Wp >= x + w || Math.floor(i / Wp) < y || Math.floor(i / Wp) >= y + h);
       if (r.margin) r.strokes = new Set(r.px.map(i => sc.lab[i]));
     }
-    const res = { kind: 'scan', digital, ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes, left: sheet ? sheet.img : W, right: nw, matched, w: Wp,
+    const res = { kind: 'scan', digital, spatial: !!sp.spatial, ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes, left: sheet ? sheet.img : W, right: nw, matched, w: Wp,
       ...(sheet ? { leftOffset: [x, y], flipM: [1, 0, -x, -y, 1] } : {}) };
     if (window.__pcDebug) { res.sp = sp; res.removed = sp.removed.map(r => ({ oi: r.c.oi, nj: r.c.nj, obox: r.c.obox, nbox: r.c.nbox, why: r.why })); } else sp.release();
     return res;
@@ -3726,7 +3731,14 @@
       step('描画', 0.01); await PC.tick();
       const pr = pairs[p], it = src.page(p), label = src.label(p);
       const put = d => { d.src = p; d.label = label; P.push(d); return d; };
-      if (pr.q < 0) { put(await nonePage(src, p)); continue; }
+      if (pr.q < 0) {
+        const page = put(await nonePage(src, p));
+        if (pr.imposed) {
+          page.compareFailed = true;
+          warn.push(`原稿の${p + 1}ページ目には複数の仕上がりが面付けされているため、照合していません`);
+        }
+        continue;
+      }
       if (it.virt) {   // データファイルのページ: まとまり(段落・表の行)ごとに、載っている成果物のページを決めて照合する
         const nqs = []; for (const c of pr.qs) nqs.push(await newPage(c.q));
         const blocks = it.virt.blocks, { who, also } = PC.splitFree(it.virt.text, blocks, nqs.map(x => ({ B: x.B })));
@@ -3921,11 +3933,14 @@
           let m = false;
           if (c.kind === 'text' && a.kind === 'tokens' && d.kind === 'annot' && c.fromText) m = nearA(a, c);
           else if (c.kind === 'text' && a.kind === 'tokens') {
-            const [lo, hi] = c.oi; m = meets(a.toks, lo - (c.tag === 'layout' ? 1 : 0), Math.max(hi, lo + 1));
+            const [lo, hi] = c.oi; m = c.group && lo === hi ? ov(a.box, c.obox) : meets(a.toks, lo - (c.tag === 'layout' ? 1 : 0), Math.max(hi, lo + 1));
             //   文字データの違い・字の入っただけの変化は、位置でも結ぶ(マーカーのすぐ後ろに字を足す指示など)
             if (!m && d.kind === 'annot' && c.tag !== 'layout' && (c.fromText || c.oi[0] === c.oi[1])) m = nearA(a, c);
           }
-          else if (c.kind === 'text' && a.kind === 'insert') { const [lo, hi] = a.span || [a.at - 1, a.at + 1]; m = (lo <= c.oi[0] && c.oi[0] <= hi) || (lo <= c.oi[1] && c.oi[1] <= hi); }
+          else if (c.kind === 'text' && a.kind === 'insert') {
+            const [lo, hi] = a.span || [a.at - 1, a.at + 1];
+            m = c.group ? nearA(a, c) : (lo <= c.oi[0] && c.oi[0] <= hi) || (lo <= c.oi[1] && c.oi[1] <= hi);
+          }
           else if (c.kind !== 'text' && a.kind === 'image') m = ov(c.obox, a.box, 5);
           else if (c.kind === 'text' && a.kind === 'image' && d.kind === 'annot' && (c.fromText || (!c.before && !c.after))) m = nearA(a, c);   // 画像の上のマーカー: 字の入れ替え・文字のない字形の変化
           else if (a.kind === 'area' && (c.tag !== 'layout' || /改行|追い?込|段落/.test(a.note || ''))) {
@@ -3941,6 +3956,15 @@
           if (m && a.stillIn && c.kind !== 'text') m = false;
           if (m && (a.printedLike || KEEP.test(a.note || ''))) { a.hit.push(c); continue; }
           if (m) { c.status = c.kind === 'text' ? 'A' : 'A_IMG'; c.anchor = a; c.anchors.push(a); a.hit.push(c); }
+        }
+        // 空いていた行に字が入ったときは、取り消し線の対象となる原稿の字がない。
+        // 追加位置に重なる赤い書き込みも、内容を人が確かめるために添える。
+        if (!c.status && c.group && c.group.oi[0] === c.group.oi[1] && c.tag === 'insert') {
+          const writing = d.restBoxes.find(r => !r.stamp && nearA(r, c));
+          if (writing) {
+            c.status = 'A';
+            c.anchor = { box: writing.box, how: '追加位置の近くの赤字（内容は人が確認）', scanWriting: true };
+          }
         }
         //   注釈PDFのページは、当たった指示ごとに1件にする(近い順)。紙のスキャンは、1つの赤字が丸囲み・引き出し線などに分かれるので、これまでどおり1件
         if (d.kind !== 'annot') c.anchors = c.anchor ? [c.anchor] : [];
@@ -4149,6 +4173,7 @@
         // 指示どおりかを自動で判定できたもの(1字だけの指示は、変わった字がその字そのものでなければ、たまたまある字と見分けられないので人が確認)
         if ((st === 'A' || verified) && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
         if (a0) Object.defineProperty(f, 'anchorRef', { value: a0, enumerable: false });
+        if (a.scanWriting) f.noteBox = a.box;
         if (c.textSame && !a0) f.textSame = true;   // 文字データに違いのない字形の変化(字形のまとまり方・位置が変わっただけ。参考)
         if (c.diff) Object.assign(f, { segs: c.diff.segs, same: c.diff.same, pboxes: c.diff.ob, pnboxes: c.diff.nb });
         if (a.object && a.hit.length > 1) {
@@ -4188,7 +4213,8 @@
           if (talk) { add(p + 1, 'K', a.box, a.under || textIn(d.oc, a.box), a.how, a.note, a.thread ? 'コメントのやり取り（人が判断）' : '指示の内容を確認（人が判断）', mapBox(d, a.box) || a.box); Object.defineProperty(F[F.length - 1], 'anchorRef', { value: a, enumerable: false }); continue; }
         }
         // 指示どおり変わった赤字のすぐ隣(行の折り返しで続く取り消し線など)は、続きの赤字として軽く扱う
-        const adj = a.kind === 'tokens' && d.an.some(b => b.hit.length && b.kind === 'tokens' && [...a.toks].some(k => b.toks.has(k - 1) || b.toks.has(k + 1)));
+        const adj = a.kind === 'tokens' && d.an.some(b => b.hit.length && b.kind === 'tokens' && [...a.toks].some(k =>
+          [k - 1, k + 1].some(j => b.toks.has(j) && (!d.spatial || d.ot[k].line === d.ot[j].line))));
         const cat = (done.has(a.stroke) && a.stroke >= 0) || adj ? 'B2' : 'B';
         // 同じ一続きの赤字、または同じ行で途切れて続く細い線は、1件にまとめる
         const prev = F.find((f, i) => i >= f0 && f.cat === cat && a.kind === 'tokens' && (
@@ -4198,8 +4224,10 @@
         // 挿入位置は「前の字｜後ろの字」で示す。修正後の該当箇所も添える
         let show, nb;
         if (a.kind === 'insert') {
-          const at = Math.min(a.at, d.ot.length), pre = at > 0 ? tokText(d.oc, d.ot[at - 1].box) : '', post = at < d.ot.length ? tokText(d.oc, d.ot[at].box) : '';
-          show = `${pre}｜${post}（挿入位置）`; nb = union([tokBox(d, at - 1), tokBox(d, at)].filter(Boolean));
+          const at = Math.min(a.at, d.ot.length);
+          const [before, after] = d.spatial ? [a.before, a.after] : [at - 1, at];
+          const pre = d.ot[before] ? tokText(d.oc, d.ot[before].box) : '', post = d.ot[after] ? tokText(d.oc, d.ot[after].box) : '';
+          show = `${pre}｜${post}（挿入位置）`; nb = union([tokBox(d, before), tokBox(d, after)].filter(Boolean));
         } else { show = a.under || textIn(d.oc, a.box); nb = mapBox(d, a.box) || (a.kind === 'area' ? a.box : null); }
         add(p + 1, cat, a.box, show, a.how, a.note || '', '', nb);
         Object.defineProperty(F[F.length - 1], 'anchorRef', { value: a, enumerable: false });
