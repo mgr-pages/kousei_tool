@@ -35,4 +35,8 @@ assert.equal(PC.timeLabel(capped), '約1分40秒');
 assert.equal(PC.remainingTime(largeFormatPrior, 115, 0.5), 172.5);
 assert.equal(PC.remainingTime(largeFormatPrior, 116, 0.5), 174);
 assert.equal(PC.timeLabel(PC.remainingTime(largeFormatPrior, 116, 1)), 'まもなく終わります');
+PC.dataKind = () => null;
+const croppedScan = [{ pages: 1, time: { area: 0.5, mk: 'scan' } }];
+const output = [{ pages: 1, time: { area: 1 } }];
+assert.equal(PC.timeFeatures({ marks: croppedScan, nw: output, old: [] })[8], 1);
 console.log('時間の表示と残り時間 OK');

@@ -3,17 +3,26 @@
 //   座標は pt(画像ファイルの原稿は、小さく描画した画像の画素を 60dpi とみなした値)
 'use strict';
 (function () {
-  const VDPI = 60, PT = 72 / VDPI;
+  const VDPI = 60, PT = 72 / VDPI, VIS_TOL = 6 * PT;
   const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
   const inter = (a, b) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
   const diag = b => Math.hypot(b[2] - b[0], b[3] - b[1]);
 
   // 両方向の包含を測る。逆方向は仕上がり枠を原稿の座標に戻して判定する。
-  function layoutFrame(T, paper, page, finish, minInside, allowMargin) {
+  function layoutFrame(T, paper, page, finish, minInside, allowMargin, physicalSize) {
     const mapped = PC.mapBox(T, paper), back = PC.mapBox(PC.invT(T), finish);
     const inside = inter(mapped, page) / Math.max(1, area(mapped));
     const finishInside = inter(back, paper) / Math.max(1, area(back));
-    const margin = allowMargin && finishInside >= 0.95 && inside < 0.95;
+    // 外接矩形の面積は傾くだけでも増える。仕上がりの四隅を原稿側に戻し、
+    // 対応点の拾い幅を両枠に見込んだうえで、紙端までの余白があるかを測る。
+    const edge = [back[0] - paper[0], back[1] - paper[1], paper[2] - back[2], paper[3] - back[3]];
+    const tolerance = VIS_TOL / PC.scaleOf(T), clearance = 2 * tolerance;
+    const inset = edge.every(gap => gap > clearance);
+    // PDFの用紙寸法でも余白を裏づけられる場合は、片寄せ印刷や紙端に近い仕上がりも扱う。
+    const larger = physicalSize && edge.slice(0, 2).some((gap, axis) =>
+      paper[axis + 2] - paper[axis] - (finish[axis + 2] - finish[axis]) > Math.max(clearance, 2 * VIS_TOL) &&
+      Math.max(gap, edge[axis + 2]) > clearance);
+    const margin = allowMargin && finishInside >= 0.95 && (inset || larger);
     const crop = !margin && inside >= minInside && inter(mapped, page) < 0.75 * area(page)
       ? [Math.max(0, mapped[0]), Math.max(0, mapped[1]), Math.min(page[2], mapped[2]), Math.min(page[3], mapped[3])] : null;
     return { fits: margin || inside >= minInside, margin, crop, inside, finishInside };
@@ -74,7 +83,7 @@
     const evalT = (T, how) => {
       const errV = k => { const p = PC.applyT(T, ...vis.P[k]); return Math.hypot(p[0] - vis.Q[k][0], p[1] - vis.Q[k][1]); };
       const errA = k => { const p = PC.applyT(T, ...aP[k]); return Math.hypot(p[0] - aQ[k][0], p[1] - aQ[k][1]); };
-      const vIn = vis.P.map((_, k) => k).filter(k => errV(k) < 6 * PT), loose = an.filter((_, k) => errA(k) < 0.06 * dB);
+      const vIn = vis.P.map((_, k) => k).filter(k => errV(k) < VIS_TOL), loose = an.filter((_, k) => errA(k) < 0.06 * dB);
       const txt = cover(loose);
       return { T, how, vIn, loose, txt, score: txt + 15 * cells(vIn) };
     };
@@ -86,7 +95,7 @@
     // 対応とみなす条件: 画像の手がかりがページの広い範囲で30以上そろう、または原稿の文字の4割以上(30字以上、3か所以上)が成果物の対応する位置にある
     //   (指示の書き込み1文だけが成果物の見出しと同じ、といった組を対応とみなさないように)。PDFどうしで2倍を超える拡大縮小はない
     const finish = b.trim || pageB;
-    const frame = layoutFrame(best.T, paper, pageB, finish, nA >= 20 ? 0.9 : 0.7, a.paper);
+    const frame = layoutFrame(best.T, paper, pageB, finish, nA >= 20 ? 0.9 : 0.7, a.paper, !a.image);
     const layoutPoints = frame.margin ? best.vIn.filter(k => {
       const [x, y] = vis.Q[k];
       return x >= finish[0] && x <= finish[2] && y >= finish[1] && y <= finish[3];

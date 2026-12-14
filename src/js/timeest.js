@@ -61,6 +61,9 @@
 
     const digitalArea = digital.length && nNew ? area(digital) / pages(digital) : 0;
     const newArea = nNew ? area(nw) / nNew : 0;
+    // スキャンは原稿画像を読み、成果物の画素数に合わせて字形を比較する。
+    // 小さい原稿でも、対応する成果物の描画面積の分は見込む。
+    const scanArea = Math.max(area(scan), pages(scan) * newArea);
     const oldText = old.filter(e => e.time?.chars !== 0), oldChars = chars(old);
     return [
       // 校正チェック、ページの対応、大判の超過面積。
@@ -68,7 +71,7 @@
       // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積。
       Number(!!annot.length), area(annot),
       digitalArea && newArea ? Math.min(digitalArea, newArea) / Math.max(digitalArea, newArea) : 0,
-      nNew ? chars(digital) / 1000 : 0, area(scan),
+      nNew ? chars(digital) / 1000 : 0, scanArea,
       // データ原稿の字と表の行、成果物の図形と字。
       chars(data) / 1000, sum(data, e => e.time?.rows ?? 0) / 100,
       data.length ? Math.log1p(sum(nw, e => e.time?.paths ?? 0)) : 0, data.length ? newChars / 1000 : 0,

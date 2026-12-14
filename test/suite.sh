@@ -41,6 +41,19 @@ node_regressions() {
   printf '回帰試験: %s/%s OK\n' "$stage_b_ok" "${#regressions[@]}"
   if [ "$stage_b_ok" -ne "${#regressions[@]}" ]; then return 1; fi
 }
+scan_matrix() (
+  fixture_dir=$(mktemp -d) || exit 1
+  trap 'rm -r -- "$fixture_dir"' EXIT
+  python3 test/scan-matrix/make.py "$fixture_dir" &&
+    node test/scan-matrix/check.cjs "$fixture_dir" "$@"
+)
+# 同じ成果物に対する画質・紙寸法・組み変更の個別測定。
+if [ "${1:-}" = --scan-matrix ]; then
+  cd "$(dirname "$0")/.." || exit 1
+  shift
+  scan_matrix "$@"
+  exit $?
+fi
 if [ "${1:-}" = --node ]; then
   cd "$(dirname "$0")/.." || exit 1
   node_regressions && node test/timeest/check.cjs
@@ -237,5 +250,6 @@ python3 test/timeest/check.py "$OUT"
 time_status=$?
 
 node_regressions || exit $?
+scan_matrix --assert > "$OUT/scan_matrix.jsonl" || exit $?
 if [ "$annot_status" -ne 0 ]; then exit "$annot_status"; fi
 exit "$time_status"

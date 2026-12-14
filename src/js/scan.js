@@ -545,7 +545,7 @@
     }
     // 独立した行・列の読み順は、走査画像でブロックが結合・分割すると変わる。
     // 同じ位置にある字形から読み順の逆転を確認できた場合は、成果物の行を共通の区切りにする。
-    spatialGroups(oids, nids) {
+    spatialGroups(oids, nids, initial) {
       const { ot, nt, ol, nl } = this;
       const byId = new Map();
       nids.forEach((id, j) => {
@@ -565,16 +565,31 @@
         }
         return best;
       };
+      const global = new Map();
+      for (const [tag, first, end, dest] of initial) {
+        if (tag === 'equal') for (let i = first; i < end; i++) global.set(i, dest + i - first);
+      }
+      const conflicts = new Set();
       let previous = -1, aligned = 0, reversed = 0;
       ot.forEach((t, i) => {
         if (this.of[i].mask) return;
         const j = nearest(t.box, byId.get(oids[i]) || []);
         if (j < 0) return;
         aligned++;
+        const k = global.get(i);
+        // 繰り返しのある表では、走査順が逆転しなくても同じ字のある別行へ滑る。
+        // 同じ場所の字形が見つかり、離れた対応と矛盾する横並びの行を数える。
+        if (k !== undefined && !this.nearGlyph(i, k) && !nl[nt[j].line].vert) {
+          const b = nl[nt[j].line].box, y = PC.center(b)[1];
+          const sideBySide = nl.some((l, n) => n !== nt[j].line && !l.vert &&
+            Math.abs(PC.center(l.box)[1] - y) <= (b[3] - b[1]) / 3 &&
+            (l.box[2] < b[0] || b[2] < l.box[0]));
+          if (sideBySide) conflicts.add(ot[i].line);
+        }
         if (previous > j && nt[previous].line !== nt[j].line) reversed++;
         previous = j;
       });
-      if (aligned < Math.min(ot.length, nt.length) / 2 || reversed < 2) return null;
+      if (aligned < Math.min(ot.length, nt.length) / 2 || (reversed < 2 && conflicts.size < 2)) return null;
       const ref = [...nt.keys()], groups = nl.map(l => ({ oi: [], nj: l.toks }));
       const unmatched = new Map();
       ot.forEach((t, i) => {
@@ -629,8 +644,9 @@
         if (i % 60 === 59) { step('字形を照合しています', at(0.1 + 0.5 * i / this.of.length)); await PC.tick(); }
       }
       this.protos = protos; this.oids = oids; this.nids = nids;
-      const groups = this.digital ? null : this.spatialGroups(oids, nids);
-      let firstOps;
+      const initial = PC.opcodes(oids, nids);
+      const groups = this.digital ? null : this.spatialGroups(oids, nids, initial);
+      let firstOps = initial;
       this.spatial = null;
       if (groups) {
         const O = groups.flatMap(g => g.oi), N = groups.flatMap(g => g.nj);
@@ -663,7 +679,7 @@
           j += g.nj.length;
           return ops;
         });
-      } else firstOps = PC.opcodes(oids, nids);
+      }
       // 行ごとの雑音の大きさ(1回目で同じとした字どうしの差の中央値)。基準はその2.6倍(35〜tolL)
       const per = new Map();
       for (const [tag, i1, i2, j1] of firstOps) if (tag === 'equal') for (let q = 0; q < i2 - i1; q++) {

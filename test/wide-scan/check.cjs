@@ -7,6 +7,26 @@ const repo = path.resolve(__dirname, '../..');
 
 async function main() {
   await loadPdfTools();
+  if (process.argv.length === 2) {
+    const data = path.join(repo, 'testdata');
+    const input = name => [{ name, buf: Uint8Array.from(fs.readFileSync(path.join(data, name))).buffer }];
+    const revised = await PC.openPdfs(input('new.pdf'));
+    try {
+      for (const name of ['s2', 's4', 's5', 's6']) {
+        const marks = await PC.markSource(input(name + '/T1_scan.pdf'));
+        try {
+          const pairs = await PC.pairPages(marks, revised);
+          assert.deepEqual(pairs.map(({ q, same, margin }) => [q, same, margin]),
+            Array.from({ length: marks.numPages }, (_, p) => [p, true, false]), name);
+        } finally {
+          for (const doc of marks.docs) await doc.destroy();
+        }
+      }
+      console.log('同寸の紙スキャンのページ対応 s2・s4・s5・s6 OK');
+    } finally {
+      await revised.destroy();
+    }
+  }
   const dir = path.join(repo, 'testdata/wide-scan');
   const files = name => [{ name: name + '.pdf', buf: Uint8Array.from(fs.readFileSync(path.join(dir, name + '.pdf'))).buffer }];
   const names = ['a3', 'b4', 'a4-90', 'a3-rotated', 'a3-enlarged', 'partial', 'unmatched', 'a3-trim', 'a3-with-old'];

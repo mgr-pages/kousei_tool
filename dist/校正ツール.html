@@ -2821,7 +2821,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     // 独立した行・列の読み順は、走査画像でブロックが結合・分割すると変わる。
     // 同じ位置にある字形から読み順の逆転を確認できた場合は、成果物の行を共通の区切りにする。
-    spatialGroups(oids, nids) {
+    spatialGroups(oids, nids, initial) {
       const { ot, nt, ol, nl } = this;
       const byId = new Map();
       nids.forEach((id, j) => {
@@ -2841,16 +2841,31 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         return best;
       };
+      const global = new Map();
+      for (const [tag, first, end, dest] of initial) {
+        if (tag === 'equal') for (let i = first; i < end; i++) global.set(i, dest + i - first);
+      }
+      const conflicts = new Set();
       let previous = -1, aligned = 0, reversed = 0;
       ot.forEach((t, i) => {
         if (this.of[i].mask) return;
         const j = nearest(t.box, byId.get(oids[i]) || []);
         if (j < 0) return;
         aligned++;
+        const k = global.get(i);
+        // 繰り返しのある表では、走査順が逆転しなくても同じ字のある別行へ滑る。
+        // 同じ場所の字形が見つかり、離れた対応と矛盾する横並びの行を数える。
+        if (k !== undefined && !this.nearGlyph(i, k) && !nl[nt[j].line].vert) {
+          const b = nl[nt[j].line].box, y = PC.center(b)[1];
+          const sideBySide = nl.some((l, n) => n !== nt[j].line && !l.vert &&
+            Math.abs(PC.center(l.box)[1] - y) <= (b[3] - b[1]) / 3 &&
+            (l.box[2] < b[0] || b[2] < l.box[0]));
+          if (sideBySide) conflicts.add(ot[i].line);
+        }
         if (previous > j && nt[previous].line !== nt[j].line) reversed++;
         previous = j;
       });
-      if (aligned < Math.min(ot.length, nt.length) / 2 || reversed < 2) return null;
+      if (aligned < Math.min(ot.length, nt.length) / 2 || (reversed < 2 && conflicts.size < 2)) return null;
       const ref = [...nt.keys()], groups = nl.map(l => ({ oi: [], nj: l.toks }));
       const unmatched = new Map();
       ot.forEach((t, i) => {
@@ -2905,8 +2920,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (i % 60 === 59) { step('字形を照合しています', at(0.1 + 0.5 * i / this.of.length)); await PC.tick(); }
       }
       this.protos = protos; this.oids = oids; this.nids = nids;
-      const groups = this.digital ? null : this.spatialGroups(oids, nids);
-      let firstOps;
+      const initial = PC.opcodes(oids, nids);
+      const groups = this.digital ? null : this.spatialGroups(oids, nids, initial);
+      let firstOps = initial;
       this.spatial = null;
       if (groups) {
         const O = groups.flatMap(g => g.oi), N = groups.flatMap(g => g.nj);
@@ -2939,7 +2955,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           j += g.nj.length;
           return ops;
         });
-      } else firstOps = PC.opcodes(oids, nids);
+      }
       // 行ごとの雑音の大きさ(1回目で同じとした字どうしの差の中央値)。基準はその2.6倍(35〜tolL)
       const per = new Map();
       for (const [tag, i1, i2, j1] of firstOps) if (tag === 'equal') for (let q = 0; q < i2 - i1; q++) {
@@ -6503,17 +6519,26 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 //   座標は pt(画像ファイルの原稿は、小さく描画した画像の画素を 60dpi とみなした値)
 'use strict';
 (function () {
-  const VDPI = 60, PT = 72 / VDPI;
+  const VDPI = 60, PT = 72 / VDPI, VIS_TOL = 6 * PT;
   const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
   const inter = (a, b) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
   const diag = b => Math.hypot(b[2] - b[0], b[3] - b[1]);
 
   // 両方向の包含を測る。逆方向は仕上がり枠を原稿の座標に戻して判定する。
-  function layoutFrame(T, paper, page, finish, minInside, allowMargin) {
+  function layoutFrame(T, paper, page, finish, minInside, allowMargin, physicalSize) {
     const mapped = PC.mapBox(T, paper), back = PC.mapBox(PC.invT(T), finish);
     const inside = inter(mapped, page) / Math.max(1, area(mapped));
     const finishInside = inter(back, paper) / Math.max(1, area(back));
-    const margin = allowMargin && finishInside >= 0.95 && inside < 0.95;
+    // 外接矩形の面積は傾くだけでも増える。仕上がりの四隅を原稿側に戻し、
+    // 対応点の拾い幅を両枠に見込んだうえで、紙端までの余白があるかを測る。
+    const edge = [back[0] - paper[0], back[1] - paper[1], paper[2] - back[2], paper[3] - back[3]];
+    const tolerance = VIS_TOL / PC.scaleOf(T), clearance = 2 * tolerance;
+    const inset = edge.every(gap => gap > clearance);
+    // PDFの用紙寸法でも余白を裏づけられる場合は、片寄せ印刷や紙端に近い仕上がりも扱う。
+    const larger = physicalSize && edge.slice(0, 2).some((gap, axis) =>
+      paper[axis + 2] - paper[axis] - (finish[axis + 2] - finish[axis]) > Math.max(clearance, 2 * VIS_TOL) &&
+      Math.max(gap, edge[axis + 2]) > clearance);
+    const margin = allowMargin && finishInside >= 0.95 && (inset || larger);
     const crop = !margin && inside >= minInside && inter(mapped, page) < 0.75 * area(page)
       ? [Math.max(0, mapped[0]), Math.max(0, mapped[1]), Math.min(page[2], mapped[2]), Math.min(page[3], mapped[3])] : null;
     return { fits: margin || inside >= minInside, margin, crop, inside, finishInside };
@@ -6574,7 +6599,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const evalT = (T, how) => {
       const errV = k => { const p = PC.applyT(T, ...vis.P[k]); return Math.hypot(p[0] - vis.Q[k][0], p[1] - vis.Q[k][1]); };
       const errA = k => { const p = PC.applyT(T, ...aP[k]); return Math.hypot(p[0] - aQ[k][0], p[1] - aQ[k][1]); };
-      const vIn = vis.P.map((_, k) => k).filter(k => errV(k) < 6 * PT), loose = an.filter((_, k) => errA(k) < 0.06 * dB);
+      const vIn = vis.P.map((_, k) => k).filter(k => errV(k) < VIS_TOL), loose = an.filter((_, k) => errA(k) < 0.06 * dB);
       const txt = cover(loose);
       return { T, how, vIn, loose, txt, score: txt + 15 * cells(vIn) };
     };
@@ -6586,7 +6611,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     // 対応とみなす条件: 画像の手がかりがページの広い範囲で30以上そろう、または原稿の文字の4割以上(30字以上、3か所以上)が成果物の対応する位置にある
     //   (指示の書き込み1文だけが成果物の見出しと同じ、といった組を対応とみなさないように)。PDFどうしで2倍を超える拡大縮小はない
     const finish = b.trim || pageB;
-    const frame = layoutFrame(best.T, paper, pageB, finish, nA >= 20 ? 0.9 : 0.7, a.paper);
+    const frame = layoutFrame(best.T, paper, pageB, finish, nA >= 20 ? 0.9 : 0.7, a.paper, !a.image);
     const layoutPoints = frame.margin ? best.vIn.filter(k => {
       const [x, y] = vis.Q[k];
       return x >= finish[0] && x <= finish[2] && y >= finish[1] && y <= finish[3];
@@ -6881,6 +6906,44 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return out;
   }
 
+
+  // 同じ字の並びが保たれ、右端の続きだけが次の物理行に移った所。
+  // 段落フラグはスキャンのブロックの切り分けで揺れるため、前後の各3字の座標も使う。
+  function scanWrapChanges(sp, pairs, layout) {
+    const out = [], { ot, nt } = sp;
+    const continuous = (boxes, height) => boxes.slice(1).every((b, k) =>
+      b[0] > boxes[k][0] && PC.gap(boxes[k], b) <= 1.5 * height &&
+      Math.abs(boxes[0][3] - b[3]) < height / 2);
+    const wraps = (pre, post, height) => {
+      const dy = PC.center(post[0])[1] - PC.center(pre[0])[1];
+      return continuous(pre, height) && continuous(post, height) &&
+        dy >= height && dy <= 2.5 * height && pre[0][0] - post[0][0] >= 3 * height;
+    };
+    for (let k = 3; k <= pairs.length - 3; k++) {
+      const ids = pairs.slice(k - 3, k + 3);
+      const supported = run => run.filter(([i, j]) => !sp.of[i].mask && sp.cmp(i, j) < sp.tolS).length >= 2;
+      if (!supported(ids.slice(0, 3)) || !supported(ids.slice(3))) continue;
+      const O = ids.map(([i]) => ot[i].box), N = ids.map(([, j]) => nt[j].box);
+      const h = PC.median([...O, ...N].map(b => b[3] - b[1]));
+      const inserted = continuous(O, h) && wraps(N.slice(0, 3), N.slice(3), h);
+      const resolved = continuous(N, h) && wraps(O.slice(0, 3), O.slice(3), h);
+      if (!inserted && !resolved) continue;
+      const [i, j] = pairs[k], obox = union(O.slice(2, 4)), nbox = union(N.slice(2, 4));
+      if ([...layout, ...out].some(c => ov(c.obox, obox) && ov(c.nbox, nbox))) continue;
+      // 文字の再比較が「同じ字」と確認した候補が実際に行をまたぐ場合だけ、
+      // 読み順の飛びによる見かけの折り返しから区別する。
+      const proven = sp.removed.some(({ c, why }) => {
+        if (!c.obox || !c.nbox || !why.startsWith('字の切り分け・位置の違い') ||
+            !ov(c.obox, obox) || !ov(c.nbox, nbox)) return false;
+        const a = c.obox[3] - c.obox[1], b = c.nbox[3] - c.nbox[1];
+        return inserted ? a < 1.5 * h && b >= 2 * h : b < 1.5 * h && a >= 2 * h;
+      });
+      if (!proven) continue;
+      out.push({ kind: 'text', tag: 'layout', oi: [i, i + 1], nj: [j, j + 1], obox, nbox,
+        show: inserted ? '（折り返しの追加）' : '（折り返しの解除）', before: '', after: '', nline: '' });
+    }
+    return out;
+  }
 
   // 字の見た目(レイアウトの指示の確認に使う): 枠の中のインク(暗い・色のある画素)の、インクを囲む範囲での割合(太さ)・高さ・平均の色
   function styleOf(img, box) {
@@ -7686,7 +7749,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (tx) tmov = tx.moved;
     }
     if (window.__pcDebug && typeof window.__pcDebug === 'object') window.__pcDebug.scan = { ot: sp.ot.map(t => t.box), nt: sp.nt.map(t => t.box), oc, nc, ch: ch.map(c => ({ oi: c.oi, nj: c.nj, show: c.show })) };
-    ch.push(...layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs));
+    const layout = layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs);
+    ch.push(...layout);
+    if (!digital) ch.push(...scanWrapChanges(sp, pairs, layout));
     step('写真・図版を比べています', 0.86); await PC.tick();
     const im = sp.imageChanges(); im.forEach(imageShow);
     dropUnchanged(exact, ch, im);
@@ -10924,10 +10989,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           else if (/^(トル|トルツメ|トルママ|削除)$/.test(want)) chk = c.tag === 'delete' || !c.after ? '削除を確認（自動確認OK）' : '削除されていない可能性（要確認）';
           else { const r = noteCheck(d, c, a, ctxOf); chk = r.chk; wantUsed = r.want || ''; sure = !!r.sure; }
         }
+        // □は原稿側の文字を特定できなかった印。字形差が残っていても、
+        // 文字や赤字の指示どおりかは、原稿と成果物の画像で確かめる。
+        const uncertain = d.kind === 'scan' && c.kind === 'text' && c.before?.includes('□') && (st === 'A' || st === 'C2');
+        if (uncertain && !chk) chk = '原稿の文字を特定できません。原稿と成果物の切り抜きで確認';
         add(p + 1, st, c.obox, c.show + (c.look === 'color' ? '（色のみ）' : ''), a.how || c.why || '', a.note || '', chk, c.nbox || (d.kind === 'annot' ? c.obox : null));
         const f = F[F.length - 1];
         // 指示どおりかを自動で判定できたもの(1字だけの指示は、変わった字がその字そのものでなければ、たまたまある字と見分けられないので人が確認)
         if ((st === 'A' || verified) && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
+        if (uncertain) f.scanUncertain = true;
         if (a0) Object.defineProperty(f, 'anchorRef', { value: a0, enumerable: false });
         if (a.scanWriting) f.noteBox = a.box;
         if (c.textSame && !a0) f.textSame = true;   // 文字データに違いのない字形の変化(字形のまとまり方・位置が変わっただけ。参考)
@@ -11150,6 +11220,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
     const digitalArea = digital.length && nNew ? area(digital) / pages(digital) : 0;
     const newArea = nNew ? area(nw) / nNew : 0;
+    // スキャンは原稿画像を読み、成果物の画素数に合わせて字形を比較する。
+    // 小さい原稿でも、対応する成果物の描画面積の分は見込む。
+    const scanArea = Math.max(area(scan), pages(scan) * newArea);
     const oldText = old.filter(e => e.time?.chars !== 0), oldChars = chars(old);
     return [
       // 校正チェック、ページの対応、大判の超過面積。
@@ -11157,7 +11230,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積。
       Number(!!annot.length), area(annot),
       digitalArea && newArea ? Math.min(digitalArea, newArea) / Math.max(digitalArea, newArea) : 0,
-      nNew ? chars(digital) / 1000 : 0, area(scan),
+      nNew ? chars(digital) / 1000 : 0, scanArea,
       // データ原稿の字と表の行、成果物の図形と字。
       chars(data) / 1000, sum(data, e => e.time?.rows ?? 0) / 100,
       data.length ? Math.log1p(sum(nw, e => e.time?.paths ?? 0)) : 0, data.length ? newChars / 1000 : 0,
@@ -11398,6 +11471,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (f.auto === 'ng') return ['指示どおりになっていない？', (f.check || '').includes('削除') ? '消す指示の文字が、成果物に残っている可能性があります' : '指示の文字が、成果物の該当箇所に見当たりません'];
     if (f.cat === 'B' || f.cat === 'B2') return isLight(f) ? ['直っていない？', (f.how || '').includes('引き出し線') ? '細い線なので、引き出し線かもしれません' : '前の赤字の続き（行の折り返しなど）の可能性。念のため確認'] : ['直っていない', '赤字が修正後に反映されていません'];
     if (f.textSame) return ['字形だけの違い', '文字データは同じです。字のまとまり方・位置が変わっただけのことが多いので、念のため切り抜きで確認'];
+    if (f.scanUncertain) return ['紙原稿の文字は要確認', f.check];
     if (f.cat === 'C2') return f.kind === 'layout' ? ['指示にない変更', '赤字がないのに、改行・段落が変わっています'] : ['指示にない変更', '赤字がないのに変わっています。意図した変更か確認'];
     if (f.cat === 'C3') return ['指示にない変更', '赤字がないのに、画像・色・位置が変わっています'];
     if (f.cat === 'E') return f.lint ? ['似た別の字？', `「${f.lint.c}」になっています。「${f.lint.want}」では？`] : ['文字だけ違う', '見た目は同じですが、文字データが違います（検索・テキストに影響）'];

@@ -126,6 +126,44 @@
   }
 
 
+  // 同じ字の並びが保たれ、右端の続きだけが次の物理行に移った所。
+  // 段落フラグはスキャンのブロックの切り分けで揺れるため、前後の各3字の座標も使う。
+  function scanWrapChanges(sp, pairs, layout) {
+    const out = [], { ot, nt } = sp;
+    const continuous = (boxes, height) => boxes.slice(1).every((b, k) =>
+      b[0] > boxes[k][0] && PC.gap(boxes[k], b) <= 1.5 * height &&
+      Math.abs(boxes[0][3] - b[3]) < height / 2);
+    const wraps = (pre, post, height) => {
+      const dy = PC.center(post[0])[1] - PC.center(pre[0])[1];
+      return continuous(pre, height) && continuous(post, height) &&
+        dy >= height && dy <= 2.5 * height && pre[0][0] - post[0][0] >= 3 * height;
+    };
+    for (let k = 3; k <= pairs.length - 3; k++) {
+      const ids = pairs.slice(k - 3, k + 3);
+      const supported = run => run.filter(([i, j]) => !sp.of[i].mask && sp.cmp(i, j) < sp.tolS).length >= 2;
+      if (!supported(ids.slice(0, 3)) || !supported(ids.slice(3))) continue;
+      const O = ids.map(([i]) => ot[i].box), N = ids.map(([, j]) => nt[j].box);
+      const h = PC.median([...O, ...N].map(b => b[3] - b[1]));
+      const inserted = continuous(O, h) && wraps(N.slice(0, 3), N.slice(3), h);
+      const resolved = continuous(N, h) && wraps(O.slice(0, 3), O.slice(3), h);
+      if (!inserted && !resolved) continue;
+      const [i, j] = pairs[k], obox = union(O.slice(2, 4)), nbox = union(N.slice(2, 4));
+      if ([...layout, ...out].some(c => ov(c.obox, obox) && ov(c.nbox, nbox))) continue;
+      // 文字の再比較が「同じ字」と確認した候補が実際に行をまたぐ場合だけ、
+      // 読み順の飛びによる見かけの折り返しから区別する。
+      const proven = sp.removed.some(({ c, why }) => {
+        if (!c.obox || !c.nbox || !why.startsWith('字の切り分け・位置の違い') ||
+            !ov(c.obox, obox) || !ov(c.nbox, nbox)) return false;
+        const a = c.obox[3] - c.obox[1], b = c.nbox[3] - c.nbox[1];
+        return inserted ? a < 1.5 * h && b >= 2 * h : b < 1.5 * h && a >= 2 * h;
+      });
+      if (!proven) continue;
+      out.push({ kind: 'text', tag: 'layout', oi: [i, i + 1], nj: [j, j + 1], obox, nbox,
+        show: inserted ? '（折り返しの追加）' : '（折り返しの解除）', before: '', after: '', nline: '' });
+    }
+    return out;
+  }
+
   // 字の見た目(レイアウトの指示の確認に使う): 枠の中のインク(暗い・色のある画素)の、インクを囲む範囲での割合(太さ)・高さ・平均の色
   function styleOf(img, box) {
     if (!box) return null;
@@ -930,7 +968,9 @@
       if (tx) tmov = tx.moved;
     }
     if (window.__pcDebug && typeof window.__pcDebug === 'object') window.__pcDebug.scan = { ot: sp.ot.map(t => t.box), nt: sp.nt.map(t => t.box), oc, nc, ch: ch.map(c => ({ oi: c.oi, nj: c.nj, show: c.show })) };
-    ch.push(...layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs));
+    const layout = layoutChanges(sp.ot, sp.ol, sp.nt, sp.nl, pairs);
+    ch.push(...layout);
+    if (!digital) ch.push(...scanWrapChanges(sp, pairs, layout));
     step('写真・図版を比べています', 0.86); await PC.tick();
     const im = sp.imageChanges(); im.forEach(imageShow);
     dropUnchanged(exact, ch, im);
@@ -4168,10 +4208,15 @@
           else if (/^(トル|トルツメ|トルママ|削除)$/.test(want)) chk = c.tag === 'delete' || !c.after ? '削除を確認（自動確認OK）' : '削除されていない可能性（要確認）';
           else { const r = noteCheck(d, c, a, ctxOf); chk = r.chk; wantUsed = r.want || ''; sure = !!r.sure; }
         }
+        // □は原稿側の文字を特定できなかった印。字形差が残っていても、
+        // 文字や赤字の指示どおりかは、原稿と成果物の画像で確かめる。
+        const uncertain = d.kind === 'scan' && c.kind === 'text' && c.before?.includes('□') && (st === 'A' || st === 'C2');
+        if (uncertain && !chk) chk = '原稿の文字を特定できません。原稿と成果物の切り抜きで確認';
         add(p + 1, st, c.obox, c.show + (c.look === 'color' ? '（色のみ）' : ''), a.how || c.why || '', a.note || '', chk, c.nbox || (d.kind === 'annot' ? c.obox : null));
         const f = F[F.length - 1];
         // 指示どおりかを自動で判定できたもの(1字だけの指示は、変わった字がその字そのものでなければ、たまたまある字と見分けられないので人が確認)
         if ((st === 'A' || verified) && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
+        if (uncertain) f.scanUncertain = true;
         if (a0) Object.defineProperty(f, 'anchorRef', { value: a0, enumerable: false });
         if (a.scanWriting) f.noteBox = a.box;
         if (c.textSame && !a0) f.textSame = true;   // 文字データに違いのない字形の変化(字形のまとまり方・位置が変わっただけ。参考)
