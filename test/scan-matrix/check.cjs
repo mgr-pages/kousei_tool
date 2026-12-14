@@ -37,11 +37,13 @@ async function main() {
       }
       return edit && ['C2', 'A'].includes(f.cat) && Math.abs(y - 311) < 19;
     });
+    const swaps = findings.filter(f => f.rowSwap);
     const counts = {};
     for (const f of findings) counts[f.cat] = (counts[f.cat] || 0) + 1;
     console.log(JSON.stringify({
       name, kind: page.kind, ot: page.ot?.length, nt: page.nt?.length, ch: page.ch?.length,
       removed: page.sp?.removed?.length, anchors: page.an?.length, spatial: page.spatial,
+      swaps: swaps.length,
       multiRow: findings.filter(f => f.cat === 'C2' && (f.nbox || f.box)[3] - (f.nbox || f.box)[1] > 20 * PC.S).length,
       uncertain: findings.filter(f => f.scanUncertain).length,
       counts, hit: hits.length, falseC2: findings.filter(f => f.cat === 'C2' && !hits.includes(f)).length,
@@ -51,6 +53,8 @@ async function main() {
       assert.equal(page.kind, 'scan', name);
       if (['number', 'word', 'wrap'].includes(name)) assert.ok(hits.length > 0, name + ' の正解箇所');
       if (name === 'control') assert.ok(counts.C2 <= 12, '変更のない表の C2');
+      assert.equal(swaps.length, name === 'swap' ? 1 : 0, name + ' の入れ替え');
+      if (name === 'swap') assert.ok(swaps[0].parts.length >= 2, '行内の候補を保持');
     }
     for (const entry of result.pages.filter(Boolean)) {
       for (const key of ['left', 'right', 'base']) if (entry[key]?.url) URL.revokeObjectURL(entry[key].url);

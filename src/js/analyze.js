@@ -164,6 +164,49 @@
     return out;
   }
 
+  // 隣り合う物理行で、両方の画像に共通する差の向きが反転しているかを調べる。
+  // 反復セルの同じ部分は差に現れない。赤字を除いた複数の横位置で裏を取る。
+  function scanRowSwaps(sp) {
+    const old = sp.horizontalRows(sp.ot, sp.ol), revised = sp.horizontalRows(sp.nt, sp.nl);
+    const originalGray = PC.gray(sp.O), revisedGray = PC.gray(sp.sim), out = [];
+    const centerY = box => Math.round(PC.center(box)[1]);
+    for (let i = 0; i + 1 < revised.length; i++) {
+      const [a, b] = revised.slice(i, i + 2), height = Math.max(a[3] - a[1], b[3] - b[1]);
+      const [ya, yb] = [centerY(a), centerY(b)];
+      const [u, v] = [ya, yb].map(y => old.find(row => Math.abs(centerY(row) - y) <= height / 2));
+      if (!u || !v || u === v || yb - ya < 2 * height) continue;
+      const x0 = Math.max(a[0], b[0], u[0], v[0]), x1 = Math.min(a[2], b[2], u[2], v[2]);
+      if (x1 - x0 < 12 * height) continue;
+      const oldY = [centerY(u), centerY(v)], half = Math.ceil(height / 2) + 1;
+      const margin = Math.ceil(height / 8);
+      if (Math.min(ya, ...oldY) < half + margin || Math.max(yb, ...oldY) + half + margin >= sp.h) continue;
+      let corroborated = false, contradictory = false;
+      // 原稿側の見当の小さなずれを振り、逆順に強く合う組だけを残す。
+      for (let dy = -margin; dy <= margin; dy++) {
+        const correlation = Array.from({ length: 3 }, () => ({ dot: 0, old: 0, revised: 0 }));
+        for (let y = -half; y <= half; y++) for (let x = x0; x < x1; x++) {
+          const p = (oldY[0] + y + dy) * sp.w + x, q = (oldY[1] + y + dy) * sp.w + x;
+          if (sp.zone[p] || sp.zone[q]) continue;
+          const n = revisedGray[(ya + y) * sp.w + x] - revisedGray[(yb + y) * sp.w + x];
+          if (Math.abs(n) < 25) continue;
+          const o = originalGray[p] - originalGray[q];
+          const part = correlation[Math.floor(3 * (x - x0) / (x1 - x0))];
+          part.dot += n * o;
+          part.old += o * o;
+          part.revised += n * n;
+        }
+        const evidence = correlation.filter(q => q.old && q.revised).map(q => q.dot / Math.sqrt(q.old * q.revised));
+        if (evidence.filter(r => r < -0.5).length >= 2) corroborated = true;
+        if (correlation.reduce((sum, q) => sum + q.dot, 0) >= 0) contradictory = true;
+      }
+      if (corroborated && !contradictory) {
+        out.push({ obox: union([u, v]), nbox: union([a, b]) });
+        i++;
+      }
+    }
+    return out;
+  }
+
   // 字の見た目(レイアウトの指示の確認に使う): 枠の中のインク(暗い・色のある画素)の、インクを囲む範囲での割合(太さ)・高さ・平均の色
   function styleOf(img, box) {
     if (!box) return null;
@@ -1003,7 +1046,8 @@
       r.margin = r.px.some(i => i % Wp < x || i % Wp >= x + w || Math.floor(i / Wp) < y || Math.floor(i / Wp) >= y + h);
       if (r.margin) r.strokes = new Set(r.px.map(i => sc.lab[i]));
     }
-    const res = { kind: 'scan', digital, spatial: !!sp.spatial, ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes, left: sheet ? sheet.img : W, right: nw, matched, w: Wp,
+    const rowSwaps = !digital && ch.filter(c => c.kind === 'text' && c.tag !== 'layout').length >= 2 ? scanRowSwaps(sp) : [];
+    const res = { kind: 'scan', digital, rowSwaps, spatial: !!sp.spatial, ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes, left: sheet ? sheet.img : W, right: nw, matched, w: Wp,
       ...(sheet ? { leftOffset: [x, y], flipM: [1, 0, -x, -y, 1] } : {}) };
     if (window.__pcDebug) { res.sp = sp; res.removed = sp.removed.map(r => ({ oi: r.c.oi, nj: r.c.nj, obox: r.c.obox, nbox: r.c.nbox, why: r.why })); } else sp.release();
     return res;
@@ -4167,7 +4211,7 @@
         const f = add(p + 1, 'J', x.nbox, x.show, '', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, level: x.level, j: { kind: x.kind, sub: x.sub, want: x.want, msg: x.msg, ctx: x.ctx, count: x.count || 0 }, moreNboxes: x.more, pnboxes: [x.nbox] });
       }
-      const shownObjects = new Set();
+      const firstChange = F.length, shownObjects = new Set();
       for (const c of [...d.ch, ...d.im]) for (const a0 of (c.anchors && c.anchors.length ? c.anchors : [c.anchor || null])) {
         const st = c.hw ? 'H' : c.status || (c.kind === 'text' ? (c.look === 'color' || c.picture ? 'C3' : c.variant ? 'V' : c.lookAlike ? 'E' : 'C2') : 'C3'), a = a0 || {};
         if (a.object && shownObjects.has(a)) continue;
@@ -4235,6 +4279,19 @@
           }
         }
         if (d.kind === 'scan') f.scan = true;
+      }
+      // 赤字に関係する項目はそのまま示す。入れ替えの範囲に入る候補は、
+      // 中身と照合位置を保ったまま同じ項目で示す。
+      for (const { obox, nbox } of d.rowSwaps || []) {
+        const inside = (frame, box) => box && Math.max(...box.map((value, k) => k < 2 ? frame[k] - value : value - frame[k])) <= 2;
+        const parts = F.slice(firstChange).filter(f =>
+          f.cat === 'C2' && f.kind !== 'layout' && !f.rowSwap && inside(obox, f.box) && inside(nbox, f.nbox));
+        if (parts.length < 2) continue;
+        const group = new Set(parts);
+        for (let i = F.length - 1; i >= firstChange; i--) if (group.has(F[i])) F.splice(i, 1);
+        const f = add(p + 1, 'C2', obox, '隣り合う2行の入れ替えの可能性', '', '', '', nbox);
+        Object.assign(f, { rowSwap: true, parts, pboxes: parts.map(part => part.box), pnboxes: parts.map(part => part.nbox) });
+        for (let i = firstChange; i < F.length; i++) F[i].id = i;
       }
       const done = new Set(d.an.filter(a => a.hit.length).map(a => a.stroke)), f0 = F.length;
       const along = (b, v) => v ? [b[1], b[3]] : [b[0], b[2]];   // 行の向きに沿った範囲

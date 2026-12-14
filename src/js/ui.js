@@ -124,8 +124,9 @@
   const modeOf = () => (S.lists.marks.length ? (S.lists.old.length ? 'all' : 'marks') : S.lists.old.length ? 'old' : 'new');
   //   同じ所をまとめた項目(旧版との比べ合わせ): 中の種類の名前
   const PARTK = { add: '文字', look: '見た目', move: '移動', shape: '図形の文字', J: '成果物チェック' };
-  const partK = p => PARTK[p.cat === 'J' ? 'J' : p.fromOld === 'del' ? 'add' : p.fromOld] || '';
+  const partK = p => PARTK[p.cat === 'J' ? 'J' : p.fromOld === 'del' ? 'add' : p.fromOld] || (p.scan ? '文字' : '');
   function verdictOf(f) {
+    if (f.rowSwap) return ['隣り合う2行の入れ替えの可能性', '元の行と成果物の行を並べて確認。行内の候補も表示しています'];
     if (f.parts && f.parts.length > 1) {   // 同じ所の変化をまとめた項目(文字・見た目・移動など)
       const prev = S.runMode === 'old' ? '前回' : '旧版', ps = partsOn(f), ks = [...new Set(ps.map(partK))].filter(Boolean);
       const nJ = ps.filter(p => p.cat === 'J').length, nNeed = ps.filter(p => p.cat === 'J' && p.level === 'need').length;

@@ -543,6 +543,18 @@
       this.originalOrder = null;
       return this;
     }
+    horizontalRows(tokens, lines) {
+      const rows = [];
+      const glyphs = tokens.filter(t => !lines[t.line].vert)
+        .map(t => ({ box: t.box, y: PC.center(t.box)[1], height: t.box[3] - t.box[1] }));
+      glyphs.sort((a, b) => b.height - a.height);
+      for (const glyph of glyphs) {
+        const row = rows.find(r => Math.abs(r.y - glyph.y) <= 0.6 * r.height);
+        if (row) row.boxes.push(glyph.box);
+        else rows.push({ ...glyph, boxes: [glyph.box] });
+      }
+      return rows.filter(r => r.boxes.length >= 8).map(r => union(r.boxes)).sort((a, b) => a[1] - b[1]);
+    }
     // 独立した行・列の読み順は、走査画像でブロックが結合・分割すると変わる。
     // 同じ位置にある字形から読み順の逆転を確認できた場合は、成果物の行を共通の区切りにする。
     spatialGroups(oids, nids, initial) {
@@ -589,7 +601,14 @@
         if (previous > j && nt[previous].line !== nt[j].line) reversed++;
         previous = j;
       });
-      if (aligned < Math.min(ot.length, nt.length) / 2 || (reversed < 2 && conflicts.size < 2)) return null;
+      if (aligned < Math.min(ot.length, nt.length) / 2) return null;
+      if (reversed < 2) {
+        if (conflicts.size < 2) return null;
+        // 行が増減した表には、ページ内の同じ行位置を押しつけない。
+        const oldRows = this.horizontalRows(ot, ol), newRows = this.horizontalRows(nt, nl);
+        if (oldRows.length !== newRows.length || oldRows.some((row, i) =>
+          Math.abs(PC.center(row)[1] - PC.center(newRows[i])[1]) > (row[3] - row[1]) / 2)) return null;
+      }
       const ref = [...nt.keys()], groups = nl.map(l => ({ oi: [], nj: l.toks }));
       const unmatched = new Map();
       ot.forEach((t, i) => {
