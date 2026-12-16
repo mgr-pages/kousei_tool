@@ -6922,6 +6922,18 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if(!at || Math.hypot(l.dx-at[0],l.dy-at[1])<=DRIFT*em || Math.abs(h.dy-at[1])>2*em) continue;
         Object.assign(l,{dx:h.dx,dy:h.dy,score:h.score,found:shift(l.box,h.dx,h.dy),alternatives:[],byHint:true});
       }
+      // 字の形によって、紙と成果物の合い方の高さは違う（表の多い紙で、同じ頁の同じ字のセルの中央値が字ごとに .77〜.85 と分かれた）。頁に同じ並びの行が3行以上
+      // あり、周りとそろった所で合っているときは、その並びの合い方（中央値−2×散らばり）も物差しにする。
+      const textOf=l=>l.chars.map(c=>c.c).join(''), same=new Map();
+      for(const q of lines) if((q.drift===null || q.drift<=DRIFT) && !q.alternatives.length && !q.byHint) {
+        const t=textOf(q); if(!same.has(t)) same.set(t,[]); same.get(t).push(q);
+      }
+      const goodFor=l=>{
+        const ref=(same.get(textOf(l))||[]).filter(q=>q!==l).map(q=>q.score);
+        if(ref.length<3) return good;
+        const own=distribution(ref);
+        return Math.min(good,own.mid-2*own.mad);
+      };
       for(const l of lines) {
         if(l.byHint) continue;
         const at=local(...PC.center(l.box));
@@ -6935,11 +6947,13 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         // 点数がいちばんの所が周りのずれと合わないときも同じ。表の同じ字のセル（「●」「-」など）は、
         // 小さな枠の相関が紙の汚れや罫線の写り込みで数分（.02〜.09）揺れるので、隣の同じ字のセルが
         // わずかに上回ることがある。周りと同じだけずれた所の紙にも、ふつうの行と同じ物差し（ページの点数の
-        // 中央値−2×散らばり）でよく合う字が見えていれば、そこで確かめる。見えていなければ動かさない
+        // 中央値−2×散らばり、同じ並びの行が頁に3行以上あればその並びの物差しのうち緩い方）でよく合う字が見えて
+        // いれば、そこで確かめる（そこの字が違えば、後の読みで違いとして出る）。見えていなければ動かさない
         // （その行は後で「周りとずれている」として画像で確かめる）。
         if(!p && !home(l)) {
           l.refine({dx:Math.round(at[0]),dy:Math.round(at[1])});
-          p=l.fine.filter(f=>home(f) && f.score>=good).sort((u,v)=>v.score-u.score)[0]||null;
+          const ok=goodFor(l);
+          p=l.fine.filter(f=>home(f) && f.score>=ok).sort((u,v)=>v.score-u.score)[0]||null;
         }
         if(!p) continue;
         Object.assign(l,{dx:p.dx,dy:p.dy,score:p.score,found:shift(l.box,p.dx,p.dy),alternatives:[],byNeighbours:true});
@@ -7745,12 +7759,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       }
       if(best) best.extra.push(r);
     }
-    // 紙の同じ場所に対応できる成果物の行は1つだけ。2行が同じ場所に見つかったら、よく合う方の行に譲り、
-    // もう一方は「その行は紙のその場所にはない（追加・移動の可能性）」として確かめられないにする。
+    // 紙の同じ場所に対応できる成果物の行は1つだけ。2行が同じ場所に見つかったら、周りの行と同じだけずれている行に、
+    // どちらもそうならよく合う方の行に譲り、もう一方は「その行は紙のその場所にはない（追加・移動の可能性）」として
+    // 確かめられないにする（表の同じ字のセルどうしは合い方がほぼ同じで、合い方だけで譲ると、周りとずれた所に置かれた
+    // セルが、正しい位置にいる隣のセルから場所を取ってしまう）。
     const area2=q=>(q[2]-q[0])*(q[3]-q[1]);
     const cross=(p,q)=>Math.max(0,Math.min(p[2],q[2])-Math.max(p[0],q[0]))*Math.max(0,Math.min(p[3],q[3])-Math.max(p[1],q[1]));
-    const owners=[];
-    for(const l of [...lines].sort((u,v)=>v.fit-u.fit)) {
+    const owners=[], still=l=>l.drift===null || l.drift<=DRIFT;
+    for(const l of [...lines].sort((u,v)=>still(v)-still(u) || v.fit-u.fit)) {
       // 同じ行を分けた隣どうしは、境目で字を足した・消した分（2字まで）だけ紙の上で重なりうる。それは奪い合いにしない。
       const border=q=>q.whole && q.whole.chars===l.whole?.chars &&
         Math.min(q.found[2],l.found[2])-Math.max(q.found[0],l.found[0])<=2*(l.box[3]-l.box[1]);
@@ -12930,22 +12946,28 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
     const digitalArea = digital.length && nNew ? area(digital) / pages(digital) : 0;
     const newArea = nNew ? area(nw) / nNew : 0;
+    // 紙の原稿は成果物の頁の枠に位置を合わせてから比べるので、手間は紙の大きさではなく成果物の頁の大きさで決まる
+    // （A3 の紙を A4 の成果物と比べると、位置合わせが A4 の紙の約1.3倍で、そのあとは A4 と同じだった）。
+    const scanArea = nNew ? pages(scan) * newArea : area(scan);
     const oldText = old.filter(e => e.time?.chars !== 0), oldChars = chars(old);
     return [
       // 校正チェック、ページの対応、大判の超過面積。
       1, nNew, nNew * pages(marks), sum([...nw, ...old, ...pdf], e => e.time?.large ?? 0),
-      // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積。
+      // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積（成果物の頁の大きさで数える）。
       Number(!!annot.length), area(annot),
       digitalArea && newArea ? Math.min(digitalArea, newArea) / Math.max(digitalArea, newArea) : 0,
-      nNew ? chars(digital) / 1000 : 0, area(scan),
+      nNew ? chars(digital) / 1000 : 0, scanArea,
       // データ原稿の字と表の行、成果物の図形と字。
       chars(data) / 1000, sum(data, e => e.time?.rows ?? 0) / 100,
       data.length ? Math.log1p(sum(nw, e => e.time?.paths ?? 0)) : 0, data.length ? newChars / 1000 : 0,
       // 旧版の文字照合と、片方だけにある字のOCRの負荷。
       Number(!!oldText.length), area(oldText),
       oldText.length ? Math.abs(oldChars - newChars) / Math.max(1, oldChars, newChars) : 0,
-      // 旧版のない紙の原稿を、成果物の字の行ごとに紙の上で探して確かめる負荷（成果物の字数に比例）。
-      scan.length && !old.length ? newChars / 1000 : 0,
+      // 旧版のない紙の原稿を、成果物の行ごとに紙の上で探して確かめる負荷。測ると、行を探す時間は行数に比例するが
+      // （1行あたり約25ms）、大半は違いの候補を描いて読む時間で、紙の頁ごとにほぼ一定だった（表の多い頁は字数が多くても
+      // 行が短く、字数に比例させると4倍ほど多く見積もった）。照合の前に行数は正しく数えられない（縦組みなど）ので、紙の面積に比例させる。
+      // 成果物に字のデータがなければ、行の照合はしない。
+      scan.length && !old.length && newChars > 0 ? scanArea : 0,
     ];
   };
 
@@ -12954,16 +12976,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     12.636287, 1.140965, 27.993372, 9.847429, 17.661948,
     0.004902, 0.723179, 6.010623, 0.182509,
     9.351701, 0.3364, 10.608335,
-    40.654492,
+    16.947163,
   ];
   // 2回の実測の平均を、上限と同じ特徴量で50%分位点回帰した係数。
-  // 最後の係数（旧版のない紙の原稿の字数）は 12/17 に、ほかの係数を変えずに同じ決まりで求めた（紙の試験9件・静かな2回の実測）。
+  // 最後の係数（旧版のない紙の原稿の面積）は 12/17 に、ほかの係数を変えずに同じ決まりで求めた（紙の試験9件・静かな2回の実測）。
   const LOWER = [
     2.470991, 0.055059, 0.006363, 0.0,
     0.0, 5.568794, 20.455515, 2.167537, 16.899047,
     0.624529, 0.79896, 4.225322, 0.127999,
     0.0, 1.78039, 6.842661,
-    38.540889,
+    15.770353,
   ];
   PC.estimateTime = lists => {
     const x = PC.timeFeatures(lists);

@@ -60,22 +60,28 @@
 
     const digitalArea = digital.length && nNew ? area(digital) / pages(digital) : 0;
     const newArea = nNew ? area(nw) / nNew : 0;
+    // 紙の原稿は成果物の頁の枠に位置を合わせてから比べるので、手間は紙の大きさではなく成果物の頁の大きさで決まる
+    // （A3 の紙を A4 の成果物と比べると、位置合わせが A4 の紙の約1.3倍で、そのあとは A4 と同じだった）。
+    const scanArea = nNew ? pages(scan) * newArea : area(scan);
     const oldText = old.filter(e => e.time?.chars !== 0), oldChars = chars(old);
     return [
       // 校正チェック、ページの対応、大判の超過面積。
       1, nNew, nNew * pages(marks), sum([...nw, ...old, ...pdf], e => e.time?.large ?? 0),
-      // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積。
+      // 注釈と描画、注釈のないPDFの紙面寸法の近さと字数、紙スキャンの描画面積（成果物の頁の大きさで数える）。
       Number(!!annot.length), area(annot),
       digitalArea && newArea ? Math.min(digitalArea, newArea) / Math.max(digitalArea, newArea) : 0,
-      nNew ? chars(digital) / 1000 : 0, area(scan),
+      nNew ? chars(digital) / 1000 : 0, scanArea,
       // データ原稿の字と表の行、成果物の図形と字。
       chars(data) / 1000, sum(data, e => e.time?.rows ?? 0) / 100,
       data.length ? Math.log1p(sum(nw, e => e.time?.paths ?? 0)) : 0, data.length ? newChars / 1000 : 0,
       // 旧版の文字照合と、片方だけにある字のOCRの負荷。
       Number(!!oldText.length), area(oldText),
       oldText.length ? Math.abs(oldChars - newChars) / Math.max(1, oldChars, newChars) : 0,
-      // 旧版のない紙の原稿を、成果物の字の行ごとに紙の上で探して確かめる負荷（成果物の字数に比例）。
-      scan.length && !old.length ? newChars / 1000 : 0,
+      // 旧版のない紙の原稿を、成果物の行ごとに紙の上で探して確かめる負荷。測ると、行を探す時間は行数に比例するが
+      // （1行あたり約25ms）、大半は違いの候補を描いて読む時間で、紙の頁ごとにほぼ一定だった（表の多い頁は字数が多くても
+      // 行が短く、字数に比例させると4倍ほど多く見積もった）。照合の前に行数は正しく数えられない（縦組みなど）ので、紙の面積に比例させる。
+      // 成果物に字のデータがなければ、行の照合はしない。
+      scan.length && !old.length && newChars > 0 ? scanArea : 0,
     ];
   };
 
@@ -84,16 +90,16 @@
     12.636287, 1.140965, 27.993372, 9.847429, 17.661948,
     0.004902, 0.723179, 6.010623, 0.182509,
     9.351701, 0.3364, 10.608335,
-    40.654492,
+    16.947163,
   ];
   // 2回の実測の平均を、上限と同じ特徴量で50%分位点回帰した係数。
-  // 最後の係数（旧版のない紙の原稿の字数）は 12/17 に、ほかの係数を変えずに同じ決まりで求めた（紙の試験9件・静かな2回の実測）。
+  // 最後の係数（旧版のない紙の原稿の面積）は 12/17 に、ほかの係数を変えずに同じ決まりで求めた（紙の試験9件・静かな2回の実測）。
   const LOWER = [
     2.470991, 0.055059, 0.006363, 0.0,
     0.0, 5.568794, 20.455515, 2.167537, 16.899047,
     0.624529, 0.79896, 4.225322, 0.127999,
     0.0, 1.78039, 6.842661,
-    38.540889,
+    15.770353,
   ];
   PC.estimateTime = lists => {
     const x = PC.timeFeatures(lists);

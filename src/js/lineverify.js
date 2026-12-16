@@ -328,6 +328,18 @@
         if(!at || Math.hypot(l.dx-at[0],l.dy-at[1])<=DRIFT*em || Math.abs(h.dy-at[1])>2*em) continue;
         Object.assign(l,{dx:h.dx,dy:h.dy,score:h.score,found:shift(l.box,h.dx,h.dy),alternatives:[],byHint:true});
       }
+      // 字の形によって、紙と成果物の合い方の高さは違う（表の多い紙で、同じ頁の同じ字のセルの中央値が字ごとに .77〜.85 と分かれた）。頁に同じ並びの行が3行以上
+      // あり、周りとそろった所で合っているときは、その並びの合い方（中央値−2×散らばり）も物差しにする。
+      const textOf=l=>l.chars.map(c=>c.c).join(''), same=new Map();
+      for(const q of lines) if((q.drift===null || q.drift<=DRIFT) && !q.alternatives.length && !q.byHint) {
+        const t=textOf(q); if(!same.has(t)) same.set(t,[]); same.get(t).push(q);
+      }
+      const goodFor=l=>{
+        const ref=(same.get(textOf(l))||[]).filter(q=>q!==l).map(q=>q.score);
+        if(ref.length<3) return good;
+        const own=distribution(ref);
+        return Math.min(good,own.mid-2*own.mad);
+      };
       for(const l of lines) {
         if(l.byHint) continue;
         const at=local(...PC.center(l.box));
@@ -341,11 +353,13 @@
         // 点数がいちばんの所が周りのずれと合わないときも同じ。表の同じ字のセル（「●」「-」など）は、
         // 小さな枠の相関が紙の汚れや罫線の写り込みで数分（.02〜.09）揺れるので、隣の同じ字のセルが
         // わずかに上回ることがある。周りと同じだけずれた所の紙にも、ふつうの行と同じ物差し（ページの点数の
-        // 中央値−2×散らばり）でよく合う字が見えていれば、そこで確かめる。見えていなければ動かさない
+        // 中央値−2×散らばり、同じ並びの行が頁に3行以上あればその並びの物差しのうち緩い方）でよく合う字が見えて
+        // いれば、そこで確かめる（そこの字が違えば、後の読みで違いとして出る）。見えていなければ動かさない
         // （その行は後で「周りとずれている」として画像で確かめる）。
         if(!p && !home(l)) {
           l.refine({dx:Math.round(at[0]),dy:Math.round(at[1])});
-          p=l.fine.filter(f=>home(f) && f.score>=good).sort((u,v)=>v.score-u.score)[0]||null;
+          const ok=goodFor(l);
+          p=l.fine.filter(f=>home(f) && f.score>=ok).sort((u,v)=>v.score-u.score)[0]||null;
         }
         if(!p) continue;
         Object.assign(l,{dx:p.dx,dy:p.dy,score:p.score,found:shift(l.box,p.dx,p.dy),alternatives:[],byNeighbours:true});
@@ -1151,12 +1165,14 @@
       }
       if(best) best.extra.push(r);
     }
-    // 紙の同じ場所に対応できる成果物の行は1つだけ。2行が同じ場所に見つかったら、よく合う方の行に譲り、
-    // もう一方は「その行は紙のその場所にはない（追加・移動の可能性）」として確かめられないにする。
+    // 紙の同じ場所に対応できる成果物の行は1つだけ。2行が同じ場所に見つかったら、周りの行と同じだけずれている行に、
+    // どちらもそうならよく合う方の行に譲り、もう一方は「その行は紙のその場所にはない（追加・移動の可能性）」として
+    // 確かめられないにする（表の同じ字のセルどうしは合い方がほぼ同じで、合い方だけで譲ると、周りとずれた所に置かれた
+    // セルが、正しい位置にいる隣のセルから場所を取ってしまう）。
     const area2=q=>(q[2]-q[0])*(q[3]-q[1]);
     const cross=(p,q)=>Math.max(0,Math.min(p[2],q[2])-Math.max(p[0],q[0]))*Math.max(0,Math.min(p[3],q[3])-Math.max(p[1],q[1]));
-    const owners=[];
-    for(const l of [...lines].sort((u,v)=>v.fit-u.fit)) {
+    const owners=[], still=l=>l.drift===null || l.drift<=DRIFT;
+    for(const l of [...lines].sort((u,v)=>still(v)-still(u) || v.fit-u.fit)) {
       // 同じ行を分けた隣どうしは、境目で字を足した・消した分（2字まで）だけ紙の上で重なりうる。それは奪い合いにしない。
       const border=q=>q.whole && q.whole.chars===l.whole?.chars &&
         Math.min(q.found[2],l.found[2])-Math.max(q.found[0],l.found[0])<=2*(l.box[3]-l.box[1]);
