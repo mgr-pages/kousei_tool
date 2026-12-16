@@ -165,11 +165,13 @@
   // 赤字(修正後にも印刷されている赤以外の赤)を紙の色で消し、まわりの赤の跡と小さな点も消す
   //   same: 原稿(スキャンでないPDF)と修正後の描画がまったく同じ画素の印(PC.pixelDiff の same)。その所の赤は、修正後にも同じに
   //   印刷されている赤なので、赤字(書き込み)ではない(デザインの赤い写真・グラデーションなどを赤字と読まないため)
+  //   赤字の周りで紙の色に塗る範囲(赤の芯からの広さ)。塗った所は紙の字が見えないので、紙と成果物を比べるときは同じ範囲を見ない(lineverify)
+  PC.RED_NEAR = 7;
   PC.cleanScan = (w, ref, same = null) => {
     const W = w.w, H = w.h, n = W * H, d = w.d, hsv = PC.redMask(w), pr = printedRed(w, ref), core = new Uint8Array(n);
     if (same) for (let i = 0; i < n; i++) if (same[i]) pr[i] = 1;
     for (let i = 0, j = 0; i < n; i++, j += 4) core[i] = (reddish(d[j], d[j + 1], d[j + 2]) || hsv[i]) && !pr[i] ? 1 : 0;
-    const near = morph(core, W, H, 'dilate', 7, 7), g = PC.gray(w), ink = PC.inkMask(w);
+    const near = morph(core, W, H, 'dilate', PC.RED_NEAR, PC.RED_NEAR), g = PC.gray(w), ink = PC.inkMask(w);
     const bg = [0, 1, 2].map(c => { const hist = new Float64Array(256); let m = 0; for (let i = 0; i < n; i++) if (!ink[i]) { hist[d[i * 4 + c]]++; m++; } return m ? Math.trunc(pctHist(hist, m, 50)) : 255; });
     const o = { w: W, h: H, d: new Uint8ClampedArray(d) }, paint = i => { o.d[i * 4] = bg[0]; o.d[i * 4 + 1] = bg[1]; o.d[i * 4 + 2] = bg[2]; };
     for (let i = 0; i < n; i++) if ((near[i] && g[i] > 110) || core[i]) paint(i);

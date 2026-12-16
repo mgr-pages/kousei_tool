@@ -1,0 +1,14 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+global.window = global;
+require('../../src/js/util.js');
+require('../../src/js/content.js');
+const source = fs.readFileSync(require.resolve('../../src/js/lineverify.js'), 'utf8');
+Function(source.replace('function sections(', 'PC.sections = function sections('))();
+const chars = Array.from({length: 6}, (_,i) => ({box:[10*i,0,10*i+10,10]}));
+const ot = [{line:0,box:[110,20,120,30]}, {line:1,box:[0,50,10,60]}];
+const parts = PC.sections([{chars}], {nt:chars,ot,pairs:[[0,1],[1,4]]});
+assert.deepEqual(parts.map(l=>l.hint), [[100,20],[-40,50]]);
+assert.deepEqual(parts.map(l=>l.box), [[0,0,40,10],[40,0,60,10]]);
+assert.deepEqual(parts.flatMap(l=>l.chars), chars);

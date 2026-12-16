@@ -15,7 +15,7 @@
     return out;
   };
   // 小さく描画した画像の特徴点(赤は白にしてから取る: 赤字が手がかりにならないように)
-  function orbOf(img) {
+  function orbOf(img, source = false) {
     const g = PC.gray(img), r = PC.redMask(img);
     for (let i = 0; i < g.length; i++) if (r[i]) g[i] = 255;
     const m = PC.toMat(g, img.w, img.h), orb = new cv.ORB(3000, 1.2, 8, 15, 0, 2), kp = new cv.KeyPointVector(), des = new cv.Mat(), none = new cv.Mat();
@@ -23,7 +23,20 @@
     orb.detectAndCompute(m, none, kp, des);
     const pts = []; for (let k = 0; k < kp.size(); k++) { const p = kp.get(k).pt; pts.push([p.x * PT, p.y * PT]); }
     [m, orb, kp, none].forEach(o => o.delete());
-    return { pts, des };
+    return { pts, des, gray: source ? g : null, width: img.w };
+  }
+  // 特徴点用に赤を除いた原稿を使い、インクの画素のうち、画素中心が成果物に入る割合を測る。
+  //   インクは紙の地と見分けられる濃さ(PC.inkMask の既定と同じ、255 - 灰色 > 50)の画素だけ。紙の地の色・ノイズは数えない
+  //   (濃さをそのまま足すと、大きい紙の広い余白の地の色が積もって、内容が全部収まっていても割合が下がる)
+  function inkInside({ gray, width }, T, b) {
+    let total = 0, inside = 0;
+    for (let i = 0; i < gray.length; i++) {
+      if (255 - gray[i] <= 50) continue;
+      total++;
+      const [x, y] = PC.applyT(T, (i % width + 0.5) * PT, (Math.floor(i / width) + 0.5) * PT);
+      if (x >= 0 && x < b.w && y >= 0 && y < b.h) inside++;
+    }
+    return total ? inside / total : 0;
   }
   function visualPairs(a, b) {
     const P = [], Q = [];
@@ -79,8 +92,11 @@
     const m = 0.02 * dA, srcE = [src[0] - m, src[1] - m, src[2] + m, src[3] + m];
     const reg = PC.mapBox(T, srcE), region = [Math.max(0, reg[0]), Math.max(0, reg[1]), Math.min(b.w, reg[2]), Math.min(b.h, reg[3])];
     if (area(region) < 0.03 * area(pageB)) return null;
-    // 同じレイアウト(原稿のページ全体が成果物のページの中にほぼそのまま収まり、内容の位置もそろう)か
-    const pageMap = PC.mapBox(T, [0, 0, a.w, a.h]), inside = inter(pageMap, pageB) / Math.max(1, area(pageMap)), s = PC.scaleOf(T);
+    // 同じレイアウト(原稿の内容が成果物のページの中にほぼそのまま収まり、内容の位置もそろう)か
+    //   inside: 文字や線で描いた頁は、頁の枠＝レイアウトの枠なので、原稿の頁全体を移した面積のうち成果物に入る割合(枠ごとずれていれば組み直し)。
+    //   紙のスキャンは、頁の枠が物理的な紙の端(大きい紙に刷れば余白が増えるだけ)なので、赤以外のインクの量のうち成果物に入る割合
+    const pageMap = PC.mapBox(T, [0, 0, a.w, a.h]), s = PC.scaleOf(T);
+    const inside = a.paper ? inkInside(a.orb, T, b) : inter(pageMap, pageB) / Math.max(1, area(pageMap));
     //   文字データのある原稿: 原稿の文字の半分以上が、ほぼ同じ位置(ページの対角の1.2%以内)にある、または見た目の手がかりが100以上そろう
     //   (赤字で文章が送られたページは、文字の位置がずれるため)
     //   スキャン(文字データなし): 画像の手がかりが40以上そろう(文章が動いたページは、手がかりがページの一部に偏り、
@@ -183,10 +199,12 @@
       if (it.doc) {
         const img = await PC.renderPage(it.doc, it.i, VDPI, false), t = await PC.pageText(it.doc, it.i), images = await PC.imageBoxes(it.doc, it.i);
         await relax(it.doc);
-        return { w: t.w, h: t.h, orb: orbOf(img), text: t.chars.length ? t : null, image: false, images };
+        //   紙のスキャンの頁(頁全体を覆う画像がある)は、頁の枠が紙の端でレイアウトの枠ではないので、内容(インク)で対応を測る
+        const paper = !(await PC.isDigitalPage(it.doc, it.i));
+        return { w: t.w, h: t.h, orb: orbOf(img, paper), text: t.chars.length ? t : null, image: false, images, paper };
       }
       const { img } = await src.image(p), k = 1000 / Math.max(img.w, img.h), small = shrink(img, Math.round(img.w * k), Math.round(img.h * k));
-      return { w: small.w * PT, h: small.h * PT, orb: orbOf(small), text: null, image: true };
+      return { w: small.w * PT, h: small.h * PT, orb: orbOf(small, true), text: null, image: true, paper: true };
     }, src.numPages, k => progress(`${name} ${k + 1}/${src.numPages} ページの特徴を読み取り`, (wN * newDoc.numPages + cumS[k + 1]) / tot));
     // 候補: ページの数が同じなら、まず同じ番号どうし(同じレイアウトと確かめられれば、ほかとは比べない)
     const cand = [], done = new Set();
