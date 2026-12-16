@@ -899,7 +899,12 @@
     const ranges = lines.filter(l => l.status === 'different').flatMap(l =>
       l.ranges.map(([a, b], i) => {
         const chars = l.chars.slice(a, b);
-        return { line: l, chars, old: chars.map(x => paper(l, x)), read: l.reads[i] };
+        // 範囲の字と同じ字が前後に続くときは、範囲をその分ずらしても同じに説明できる（「33」→「333」のどの「3」を足したかは
+        // 決まらない）。読みの窓は変えず、画像で確認にするときに示す枠だけを、同じにありうる位置の全体に広げる。
+        let p = a, q = b;
+        while (q < l.chars.length && l.chars[q].c === l.chars[q - (b - a)].c) q++;
+        while (p > 0 && l.chars[p - 1].c === l.chars[p - 1 + (b - a)].c) p--;
+        return { line: l, chars, old: chars.map(x => paper(l, x)), read: l.reads[i], wide: l.chars.slice(p, q) };
       }));
     const overlaps = (c, r) => r.chars.some((x, i) => touches(c, x.box, r.old[i]));
     const causes = {
@@ -959,7 +964,7 @@
     const kept = [];
     const strong = (c, l) => (l.status === 'same' || (l.status === 'different' && !l.doubt)) &&
       l.chars.every(x => !touches(c, x.box, paper(l, x)) || (!x.hidden && !x.read && x.far <= F));
-    const splitRanges = new Map(), lineParts = new Map();
+    const splitRanges = new Map(), lineParts = new Map(), outsideParts = [];
     function split(c, rows, ink) {
       const parts = [];
       function part(obox, nbox, hits, rs, rest = [], evsrc = 'split') {
@@ -973,7 +978,14 @@
         if (l.status === 'different' && l.ranges.length) {
           for (const r of ranges) if (r.line === l) {
             if (splitRanges.has(r)) parts.push(splitRanges.get(r));
-            else splitRanges.set(r, part(union(r.old), union(r.chars.map(x => x.box)), [l], [r]));
+            else {
+              const piece = part(union(r.old), union(r.chars.map(x => x.box)), [l], [r]);
+              if (piece.paperImage && r.wide.length > r.chars.length) {
+                piece.nbox = union([piece.nbox, ...r.wide.map(x => x.box)]); piece.nj = span(sp.nt, piece.nbox);
+                piece.after = outputText(piece); imageText(piece);
+              }
+              splitRanges.set(r, piece);
+            }
           }
         } else if (!strong(c, l)) {
           const o = clip(c.obox, l.found), n = clip(c.nbox, l.box);
@@ -1000,7 +1012,29 @@
       const rest = ink.filter(b => !rows.some(l => ov(b, l.found)));
       const old = outside(sp.ot, c.oi, 'found', c.obox).concat(rest);
       const next = outside(sp.nt, c.nj, 'box', c.nbox);
-      if (old.length || next.length) part(union(old.length ? old : next), union(next.length ? next : old), [], [], rest, 'outside:' + old.length + ':' + next.length);
+      // 行の外の字形は、離れた所どうしを1つの枠にまとめない（見出しの削除と離れた段落の違いが1件の大きな枠になり、
+      // どこが違うのか示せなくなる）。紙は成果物の枠に位置合わせ済みなので、両方の字形を同じ座標でまとめる。
+      // まとまりは縦に字の大きさ（字形の高さの中央値）以内の隙間で続くもの（同じ段落の続き）。横には切らない
+      // （組み直しの残りは行の頭と前の行の末尾に分かれて出るので、横の近さで切ると1つの段落が行ごとにばらける）。
+      const all = [...old.map(b => [b, 0]), ...next.map(b => [b, 1])];
+      const em = all.length ? all.map(([b]) => b[3] - b[1]).sort((a, b) => a - b)[all.length >> 1] : 0;
+      const near = (a, b) => a[1] - em <= b[3] && b[1] - em <= a[3];
+      const group = all.map((_, i) => i), root = i => group[i] === i ? i : (group[i] = root(group[i]));
+      for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (near(all[i][0], all[j][0])) group[root(i)] = root(j);
+      const groups = new Map();
+      all.forEach(([b, s], i) => { const g = groups.get(root(i)) || groups.set(root(i), [[], []]).get(root(i)); g[s].push(b); });
+      // 重なる別の変化が同じ字形から作る部品は、行の部品と同じく1件にする（先に作った部品の枠を広げて使う）。
+      for (const [o, n] of groups.values()) {
+        const ob = union(o.length ? o : n), nb = union(n.length ? n : o), inkHere = rest.filter(b => o.includes(b));
+        const prev = outsideParts.find(q => ov(q.obox, ob) || ov(q.nbox, nb));
+        if (prev) {
+          prev.obox = union([prev.obox, ob]); prev.nbox = union([prev.nbox, nb]);
+          prev.oi = span(sp.ot, prev.obox); prev.nj = span(sp.nt, prev.nbox);
+          prev.ink = [...new Set([...prev.ink, ...inkHere])];
+          evidence(prev, [], [], prev.ink);
+          if (!parts.includes(prev)) parts.push(prev);
+        } else outsideParts.push(Object.assign(part(ob, nb, [], [], inkHere, 'outside:' + o.length + ':' + n.length), { ink: inkHere }));
+      }
       // 元の範囲を既存の赤字照合に渡し、照合後にだけ parts に置き換える。
       if (parts.length) kept.push({ ...c, kind: 'text', before: '', after: outputText(c), paperImage: true, parts });
     }

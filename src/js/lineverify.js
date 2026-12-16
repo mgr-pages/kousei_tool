@@ -132,7 +132,9 @@
       return parts.map(({chars,offsets})=>{
         const box=PC.union(chars.map(c=>c.box));
         const hint=offsets.length ? ['dx','dy'].map(k=>Math.round(median(offsets.map(q=>q[k])))) : null;
-        return whole?{box,chars,hint,whole,start:l.chars.indexOf(chars[0])}:{box,chars,hint};
+        //   手がかりを裏づける対応字の数（手がかりから半字以内のずれを示すもの）
+        const support=hint ? offsets.filter(q=>Math.hypot(q.dx-hint[0],q.dy-hint[1])<=.5*(box[3]-box[1])).length : 0;
+        return whole?{box,chars,hint,support,whole,start:l.chars.indexOf(chars[0])}:{box,chars,hint,support};
       });
     });
   }
@@ -190,7 +192,7 @@
       }
       refine({dx:0,dy:0});
       peaks.sort((a,b)=>b.score-a.score).slice(0,6).forEach(refine);
-      if(l.hint) refine({dx:l.hint[0],dy:l.hint[1]});
+      if(l.hint) { refine({dx:l.hint[0],dy:l.hint[1]}); l.atHint=fine.at(-1); }
       function choose() {
         fine.sort((a,b)=>b.score-a.score);
         const top=fine[0];
@@ -257,7 +259,7 @@
         if(!pick || pick.score<=l.score) continue;
         const whole={chars:l.chars};
         const parts=[[pick.A,pick.boxA,pick.p],[pick.B,pick.boxB,pick.q]].map(([chars,box,o])=>
-          ({box,chars,hint:[o.dx,o.dy],whole,start:l.chars.indexOf(chars[0])}));
+          ({box,chars,hint:[o.dx,o.dy],paired:true,whole,start:l.chars.indexOf(chars[0])}));
         parts.forEach(place);
         lines.splice(n,1,...parts);
         n++;
@@ -312,7 +314,22 @@
           return false;
         }));
       const local=neighbourhood(sure,d.split,null), good=level.mid-2*level.mad;
+      // 組み直しで分けた行の部分（紙の字の認識の対応が2字以上そろうもの、または「前半は段の右端・後半はその1行下の
+      // 左端」という並びで分けたもの）は、分けたときの位置が内容とは別の証拠になる。頁に何度も出る短い並び（「並べま」
+      // など）は、内容の点数だけでは別の行の同じ字にわずかに勝つので、分けたときの位置でもふつうの行と同じ物差しで
+      // よく合っていれば、その位置で確かめる。ただし組み直しは字を隣の行へ送るだけなので、縦のずれが周りの確かな行の
+      // ずれから2字分を超えて離れる位置は採らない（表には同じ数字の並びが何度も出て、対応字ごと別のセルを指すことがある）。
+      // 内容で選んだ位置が周りのずれとそろっているときは、そちらが正しい（同じ字の並びでは対応字が1字ずれて付く）ので動かさない。
+      // 周りの行と違うずれ方をするのが組み直しの行なので、採った行は下の「周りのずれ」でも動かさない。
       for(const l of lines) {
+        const h=l.atHint, em=l.box[3]-l.box[1];
+        if(!(l.paired || l.support>=2) || !h || h.score<good || Math.hypot(l.dx-h.dx,l.dy-h.dy)<=.5*em) continue;
+        const at=local(...PC.center(l.box));
+        if(!at || Math.hypot(l.dx-at[0],l.dy-at[1])<=DRIFT*em || Math.abs(h.dy-at[1])>2*em) continue;
+        Object.assign(l,{dx:h.dx,dy:h.dy,score:h.score,found:shift(l.box,h.dx,h.dy),alternatives:[],byHint:true});
+      }
+      for(const l of lines) {
+        if(l.byHint) continue;
         const at=local(...PC.center(l.box));
         if(!at) continue;
         const em=l.box[3]-l.box[1], home=p=>Math.hypot(p.dx-at[0],p.dy-at[1])<=DRIFT*em;
@@ -334,7 +351,7 @@
         Object.assign(l,{dx:p.dx,dy:p.dy,score:p.score,found:shift(l.box,p.dx,p.dy),alternatives:[],byNeighbours:true});
       }
     }
-    for(const l of lines) {delete l.retry; delete l.fine; delete l.refine;}
+    for(const l of lines) {delete l.retry; delete l.fine; delete l.refine; delete l.atHint;}
     return lines;
   }
   function distribution(values) {
