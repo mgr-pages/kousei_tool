@@ -29,6 +29,17 @@
     return { s, at, ls };
   }
   const boxOf = (B, at, i, n) => PC.union(at.slice(i, i + n).filter(j => j >= 0).map(j => B.chars[j].box));
+  // 説明文の件数と、その書き方の位置を一緒に組み立てる。
+  function grouped(prefix, entries, suffix = '') {
+    let msg = prefix;
+    const groups = entries.map(({ w, xs, before = `「${w}」`, after = '' }, i) => {
+      msg += (i ? '・' : '') + before;
+      const offset = msg.length;
+      msg += `${xs.length}か所${after}`;
+      return { w, xs, offset };
+    });
+    return { msg: msg + suffix, groups };
+  }
   const ctxOf = (s, i, n) => [s.slice(Math.max(0, i - 8), i).replace(/^.*\u0000/, ''), s.slice(i + n, i + n + 8).replace(/\u0000.*$/, '')];
   // 1字ずつ NFKC にする(全角の数字・かっこを半角にそろえる。字の数が変わる字はそのまま: 文字列の位置がずれないように)
   const nfkc = s => [...s].map(c => { const k = c.normalize('NFKC'); return k.length === 1 && c.length === 1 ? k : c; }).join('');
@@ -423,7 +434,7 @@
       const top = xs[xs.length - 1], x0 = xs[0].xs[0], same = top.xs.find(y => y.cf === x0.cf);
       const iji = IJI.get(key.split('|')[0]), kana = use.find(w => !han(w)), amb = iji && kana && use.some(w => han(w));
       const note = amb ? `（かなの「${kana}」は、意味によって漢字（${iji.join('・')}）を使い分ける語です。同じ語か確かめてください）` : '';
-      out.push({ multi: xs.flatMap(x => x.xs), kind: 'yure', level: 'check', want: amb ? '' : same ? same.w : conjAs(xs[0].w, x0.w, top.w), msg: `書き方が混ざっています：${xs.slice().reverse().map(x => `「${x.w}」${x.xs.length}か所`).join('・')}${note}` });
+      out.push({ first: xs[0].xs[0], kind: 'yure', level: 'check', want: amb ? '' : same ? same.w : conjAs(xs[0].w, x0.w, top.w), ...grouped('書き方が混ざっています：', xs.slice().reverse(), note) });
     }
     return out;
   }
@@ -444,22 +455,25 @@
     const byN = new Map(); for (const w of kata.keys()) { const k = KANA_N(w); if (!byN.has(k)) byN.set(k, []); byN.get(k).push(w); }
     for (const ws of byN.values()) if (ws.length >= 2) {
       const xs = ws.map(w => ({ w, xs: kata.get(w) })).sort((a, b) => a.xs.length - b.xs.length);
-      out.push({ multi: xs.flatMap(x => x.xs), kind: 'yure', level: 'check', want: xs[xs.length - 1].w, msg: `書き方が混ざっています：${xs.slice().reverse().map(x => `「${x.w}」${x.xs.length}か所`).join('・')}` });
+      out.push({ first: xs[0].xs[0], kind: 'yure', level: 'check', want: xs[xs.length - 1].w, ...grouped('書き方が混ざっています：', xs.slice().reverse()) });
     }
     for (const [w, xs] of kata) {
       if (xs.length > 1 || w.length < 5) continue;
       const best = [...kata].filter(([v, ys]) => ys.length >= 2 && v !== w && Math.abs(v.length - w.length) <= 1 && v.replace(/ー/g, '') !== w.replace(/ー/g, '') && KANA_N(v) !== KANA_N(w) && lev(w, v) === 1).sort((a, b) => b[1].length - a[1].length)[0];
-      if (best) out.push({ multi: [...xs, ...best[1]], kind: 'typo', level: 'check', want: best[0], msg: `1字だけ違うカタカナ語があります：「${w}」1か所・「${best[0]}」${best[1].length}か所（誤字でないか確認）` });
+      if (best) out.push({ kind: 'typo', level: 'check', want: best[0], ...grouped('1字だけ違うカタカナ語があります：', [{ w, xs }, { w: best[0], xs: best[1] }], '（誤字でないか確認）') });
     }
     // 金額の桁区切りのあるなし(「¥15,600」と「¥4820」。4桁以上の金額だけ)
     const yen = find(/[¥￥]\s*[\d０-９][\d０-９,，]*[\d０-９]|[\d０-９][\d０-９,，]*[\d０-９]\s*円/g).filter(h => h.w.replace(/[^\d０-９]/g, '').length >= 4);
-    const [ya, yb] = minor(yen.filter(h => /[,，]/.test(h.w)), yen.filter(h => !/[,，]/.test(h.w)));
-    if (ya.length && yb.length) out.push({ multi: [...ya, ...yb], kind: 'yure', level: 'check', want: '', msg: `金額の桁区切りの「,」のあるなしが混ざっています：あり${yen.filter(h => /[,，]/.test(h.w)).length}か所・なし${yen.filter(h => !/[,，]/.test(h.w)).length}か所` });
+    const comma = yen.filter(h => /[,，]/.test(h.w)), plain = yen.filter(h => !/[,，]/.test(h.w));
+    const [ya, yb] = minor(comma, plain);
+    if (ya.length && yb.length) out.push({ first: ya[0], kind: 'yure', level: 'check', want: '', ...grouped('金額の桁区切りの「,」のあるなしが混ざっています：', [
+      { w: '桁区切りあり', xs: comma, before: 'あり' }, { w: '桁区切りなし', xs: plain, before: 'なし' },
+    ]) });
     // 句読点(「、。」と「，．」。日本語の文の中のものだけ)
     const ten = find(/(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[，．]/gu), maru = find(/[、。]/g);
     const [pa, pb] = minor(ten, maru);
     const PUNCT = { '，': '、', '．': '。', '、': '，', '。': '．' };
-    if (pa.length && pb.length) out.push({ multi: [...pa, ...pb], kind: 'yure', level: 'check', want: PUNCT[pa[0].w] || '', msg: `句読点の書き方が混ざっています：「、。」${maru.length}か所・「，．」${ten.length}か所` });
+    if (pa.length && pb.length) out.push({ first: pa[0], kind: 'yure', level: 'check', want: PUNCT[pa[0].w] || '', ...grouped('句読点の書き方が混ざっています：', [{ w: '、。', xs: maru }, { w: '，．', xs: ten }]) });
     return out;
   }
 
@@ -480,14 +494,14 @@
       const xs = found.map(x => ({ ...x, xs: x.xs.filter(h => !found.some(y => y.w.length > x.w.length && y.w.includes(x.w) && y.xs.some(z => z.pg === h.pg && z.i <= h.i && h.i < z.i + z.n))) })).filter(x => x.xs.length);
       if (xs.length < 2) continue;
       const minor = xs.slice().sort((a, b) => a.xs.length - b.xs.length);
-      out.push({ multi: minor.flatMap(x => x.xs), kind: 'yure', level: 'check', want: minor[minor.length - 1].w, msg: `書き方が混ざっています：${xs.map(x => `「${x.w}」${x.xs.length}か所`).join('・')}` });
+      out.push({ first: minor[0].xs[0], kind: 'yure', level: 'check', want: minor[minor.length - 1].w, ...grouped('書き方が混ざっています：', xs) });
     }
     // カタカナ語の長音のあるなし(「サーバ」と「サーバー」)
     const kata = new Map();
     pages.forEach(pg => { for (const m of pg.s.matchAll(/\p{Script=Katakana}[\p{Script=Katakana}ー]{2,}/gu)) { const k = m[0]; if (!kata.has(k)) kata.set(k, []); kata.get(k).push({ pg, i: m.index, n: k.length }); } });
     for (const [k, xs] of kata) if (k.endsWith('ー') && kata.has(k.slice(0, -1)) && !/ー{2}/.test(k)) {
       const ys = kata.get(k.slice(0, -1)).filter(h => h.pg.s[h.i + h.n] !== 'ー');
-      if (ys.length) out.push({ multi: [...ys, ...xs], kind: 'yure', level: 'check', want: k, msg: `書き方が混ざっています：「${k.slice(0, -1)}」${ys.length}か所・「${k}」${xs.length}か所` });
+      if (ys.length) out.push({ kind: 'yure', level: 'check', want: k, ...grouped('書き方が混ざっています：', [{ w: k.slice(0, -1), xs: ys }, { w: k, xs }]) });
     }
     // 全角と半角の数字・英字(同じ書き方の語が、全角と半角で混ざっているもの)
     const words = new Map();
@@ -500,7 +514,7 @@
         const v = words.get(k); if (!v.has(m[0])) v.set(m[0], []); v.get(m[0]).push({ pg, i: m.index, n: m[0].length });
       }
     });
-    for (const [k, v] of words) if (v.size >= 2) out.push({ multi: [...v].sort((a, b) => (a[0] === k) - (b[0] === k)).flatMap(x => x[1]), kind: 'yure', level: 'check', want: k, msg: `全角と半角が混ざっています：${[...v].map(([w, xs]) => `「${w}」${xs.length}か所`).join('・')}` });
+    for (const [k, v] of words) if (v.size >= 2) out.push({ first: [...v].find(([w]) => w !== k)[1][0], kind: 'yure', level: 'check', want: k, ...grouped('全角と半角が混ざっています：', [...v].map(([w, xs]) => ({ w, xs }))) });
     return out;
   }
 
@@ -589,7 +603,9 @@
       const vs = [...byV].sort((a, b) => a[1].length - b[1].length), top = vs[vs.length - 1], tie = vs.length > 1 && vs[vs.length - 2][1].length === top[1].length;
       //   別のページにもあるときは、価格ごとにページを添える(項目の枠は、代表の所のページの分だけ示すため)
       const many = new Set(xs.map(x => x.pg.q)).size > 1, at = ys => (many ? `（${[...new Set(ys.map(y => y.pg.q))].map(q => (pname ? pname(q) : `${q + 1}ページ`)).join('・')}）` : '');
-      out.push({ multi: vs.flatMap(([, ys]) => ys), kind: 'price', level: 'check', want: tie ? '' : fmtYen(top[0]), msg: `同じ品番「${code}」の${CLASS_NAME[cls] || (cls.startsWith('o:') ? cls.slice(2) : '')}価格が違います：${vs.slice().reverse().map(([v, ys]) => `「${fmtYen(v)}」${ys.length}か所${at(ys)}`).join('・')}（意図した違いでないか確認）` });
+      out.push({ first: vs[0][1][0], kind: 'price', level: 'check', want: tie ? '' : fmtYen(top[0]),
+        ...grouped(`同じ品番「${code}」の${CLASS_NAME[cls] || (cls.startsWith('o:') ? cls.slice(2) : '')}価格が違います：`,
+          vs.slice().reverse().map(([v, xs]) => ({ w: fmtYen(v), xs, after: at(xs) })), '（意図した違いでないか確認）') });
     }
     return out;
   }
@@ -666,20 +682,21 @@
     return out;
   }
 
-  // pages: [{ q: 成果物のページ番号, B: 文字データ(PC.pageText) }] → 項目 [{ q, box(pt), boxes, kind, level, show, want, msg, ctx }]
+  // pages: [{ q: 成果物のページ番号, B: 文字データ(PC.pageText) }] → 項目 [{ q, box(pt), groups, kind, level, show, want, msg, ctx }]
   //   tk: 形態素解析(PC.tokenizer()。読めなかったときは null で、辞書を使うチェックを行わない)。pname: 成果物のページ番号 → 画面に出すページの名前(「2ページ」)
   PC.jcheck = (pages, tk, pname) => {
     const E = edges(pages), P = pages.map(({ q, B }, n) => ({ q, B, ...textOf(B, E.skip[n]) }));
     const M2 = tk ? morph(P, tk) : P.flatMap(pg => [...pg.s.matchAll(RANUKI)].map(m => ({ pg, i: m.index, n: m[0].length, kind: 'ranuki', level: 'check', want: m[0].replace(/れ(る|ます|ません|ない|た|て)$/, 'られ$1'), msg: 'ら抜き言葉の可能性があります（「〜られる」）' })));
     let raw = [...dates(P), ...P.flatMap(parens), ...P.flatMap(pg => rules(pg, tk)), ...M2, ...(tk && PC.jgram ? PC.jgram(P) : []), ...P.flatMap(numbers), ...yure(P), ...(tk ? yureDict(P, tk) : []), ...mixes(P), ...prices(P, pname), ...noteRefs(P)];
     // 同じ所の同じ種類の項目は1つにする(決まった言い方の一覧と辞書の両方で見つかったもの)
-    raw = raw.filter((r, k) => r.multi || !raw.some((o, j) => j < k && !o.multi && o.pg === r.pg && o.kind === r.kind && o.i < r.i + r.n && r.i < o.i + o.n));
+    raw = raw.filter((r, k) => r.groups || !raw.some((o, j) => j < k && !o.groups && o.pg === r.pg && o.kind === r.kind && o.i < r.i + r.n && r.i < o.i + o.n));
     const out = [...E.found, ...(PC.echeck ? PC.echeck(P, E.skip) : [])];   // 英語(echeck.js)
     for (const r of raw) {
-      if (r.multi) {   // 表記ゆれ: 少ないほうの書き方の最初の所を代表にし、すべての位置を添える
-        const x = r.multi[0], byQ = new Map();
-        for (const h of r.multi) { if (!byQ.has(h.pg.q)) byQ.set(h.pg.q, []); byQ.get(h.pg.q).push(boxOf(h.pg.B, h.pg.at, h.i, h.n)); }
-        out.push({ q: x.pg.q, box: boxOf(x.pg.B, x.pg.at, x.i, x.n), boxes: byQ, kind: r.kind, level: r.level, show: x.pg.s.substr(x.i, x.n), want: r.want, msg: r.msg, ctx: ctxOf(x.pg.s, x.i, x.n), count: r.multi.length });
+      if (r.groups) {
+        const place = ({ pg, i, n }) => ({ q: pg.q, box: boxOf(pg.B, pg.at, i, n), show: pg.s.substr(i, n), ctx: ctxOf(pg.s, i, n) });
+        const first = place(r.first || r.groups[0].xs[0]);
+        const groups = r.groups.map(({ w, xs, offset }) => ({ label: w, offset, count: xs.length, items: xs.map(place).filter(h => h.box) }));
+        out.push({ ...first, groups, kind: r.kind, level: r.level, want: r.want, msg: r.msg, count: groups.reduce((n, g) => n + g.count, 0) });
         continue;
       }
       const { pg, i, n } = r;

@@ -224,13 +224,24 @@
     return G;
   }
   //   maxg: 出す違いの所の数(それより多いと「ほか○か所」)。段落ごとにまとめた件は、すべて出す
-  function diffRows(segs, from = '原稿', maxg = MAXG) {
+  function diffRows(segs, from, maxg, f) {
     const G = groupsOf(PC.numberSegs(segs)), nx = G.filter(g => g.t === 'x').length, MAXG = maxg;
     let o = '', n = '', shown = 0;
     for (let i = 0; i < G.length; i++) {
       const g = G[i];
       if (g.t === '=') { const t = esc(i === 0 ? clipHead(g.s) : i === G.length - 1 || shown === MAXG ? clipTail(g.s) : clipMid(g.s)); o += t; n += t; continue; }
-      if (shown === MAXG) { const more = `<span class="more">…ほか${nx - MAXG}か所</span>`; o += more; n += more; break; }
+      if (shown === MAXG) {
+        const remaining = G.map((g, j) => ({ g, j })).filter(x => x.g.t === 'x').slice(MAXG);
+        const more = (bs, side) => {
+          const available = side === 'L' ? S.imgs[f.page - 1]?.Lurl : S.imgs[f.page - 1]?.Rurl;
+          const items = available && bs?.length === nx ? remaining.map(({ g, j }, k) => ({
+            page: f.page, side, box: bs[MAXG + k], show: side === 'L' ? g.del : g.ins,
+            ctx: [G[j - 1]?.s?.slice(-CUT), G[j + 1]?.s?.slice(0, CUT)],
+          })) : [];
+          return `<span class="more">…ほか${countHtml(`${nx - MAXG}か所`, items, side === 'L' ? from : '成果物')}</span>`;
+        };
+        o += more(f.pboxes, 'L'); n += more(f.pnboxes, 'R'); break;
+      }
       o += g.del ? `<del>${esc(longCut(g.del))}</del>` : '<span class="mk" title="ここに入った">∧</span>';
       n += g.ins ? `<ins>${esc(longCut(g.ins))}</ins>` : '<span class="gap" title="ここにあった字が消えた"></span>';
       shown++;
@@ -239,9 +250,57 @@
   }
   //   文字として確かめていない理由(項目の why)
   const UWHY = { src: '文字が図形になっていて文字データがないため、原稿とは文字で比べていません。目で確認', old: '文字が図形になっていて文字データがないため、成果物だけのチェックをしていません。旧版とはページの大きさ・位置がそろわず、見た目でも比べていません。目で確認', none: '文字が図形になっていて文字データがないため、成果物だけのチェック（表記・日付など）をしていません。目で確認' };
+  // 件数だけを普段は表示し、開いたときに行を作る。
+  const placeLists = { list: [], notes: [] };
+  function countHtml(text, items, label = '', scope = 'list') {
+    if (!items?.length) return esc(text);
+    const index = placeLists[scope].push(items) - 1, id = `places-${scope}-${index}`;
+    return `<button type="button" class="place-toggle" aria-expanded="false" aria-controls="${id}" aria-label="${esc(label ? label + ' ' + text : text)}" data-places="${index}">${esc(text)}</button><span class="place-list" id="${id}" hidden></span>`;
+  }
+  function countsHtml(text, groups) {
+    let end = 0, html = '';
+    for (const group of groups || []) {
+      const count = group.count + 'か所', start = group.offset;
+      if (start < end || !text.startsWith(count, start)) continue;
+      html += esc(text.slice(end, start)) + countHtml(count, group.items, group.label);
+      end = start + count.length;
+    }
+    return html + esc(text.slice(end));
+  }
+  for (const scope of ['list', 'notes']) $(scope).addEventListener('click', ev => {
+    const toggle = ev.target.closest('.place-toggle');
+    if (toggle) {
+      const panel = toggle.nextElementSibling, index = +toggle.dataset.places;
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden && !panel.hasChildNodes()) panel.innerHTML = placeLists[scope][index].map((h, i) => {
+        const [a, z] = h.ctx || [], page = (h.side === 'L' ? srcName(h.page) : newPlace(h.page)) || `${h.page}ページ目`;
+        return `<button type="button" class="place-row" data-places="${index}" data-place="${i}"><span class="place-page">${esc(page)}</span>${esc(a || '')}<mark>${esc(h.show || '該当箇所')}</mark>${esc(z || '')}</button>`;
+      }).join('');
+      return;
+    }
+    const row = ev.target.closest('.place-row');
+    if (row) {
+      const place = placeLists[scope][+row.dataset.places][+row.dataset.place], item = row.closest('.item');
+      if (S.flip) setFlip(false);
+      select(item ? +item.dataset.id : null, false, false, place);
+    }
+  });
+  function oneCountHtml(text, items, label, scope) {
+    const match = /\d+\s*か所/.exec(text);
+    if (!match) return esc(text);
+    const { index } = match, count = match[0];
+    return esc(text.slice(0, index)) + countHtml(count, items, label, scope) + esc(text.slice(index + count.length));
+  }
+  const rulePlacesOf = f => S.res.rulePlaces?.[f.rulePlace];
+  function todoHtml(f, todo) {
+    if (f.cat === 'J') return countsHtml(todo, f.j.groups);
+    const items = f.cat === 'D' ? null : rulePlacesOf(f) || f.places?.paragraph;
+    return oneCountHtml(todo, items);
+  }
   // 項目の中身: 何が違うか(どの種類でも、なるべく短く)
   function whatHtml(f) {
-    if (f.parts && f.parts.length > 1) return `<div class="parts">${partsOn(f).map(p => `<div class="part${p.cat === 'J' && p.level === 'need' ? ' need' : ''}"><span class="pk">${esc(partK(p))}</span>${p.cat === 'J' ? `<span class="pj">${esc((JT[p.j.kind] || '成果物の確認') + '：' + p.j.msg)}</span>` : ''}${whatHtml({ ...p, parts: null }) || `<div class="what">${esc(p.show || '')}</div>`}</div>`).join('')}</div>`;
+    if (f.parts && f.parts.length > 1) return `<div class="parts">${partsOn(f).map(p => `<div class="part${p.cat === 'J' && p.level === 'need' ? ' need' : ''}"><span class="pk">${esc(partK(p))}</span>${p.cat === 'J' ? `<span class="pj">${esc((JT[p.j.kind] || '成果物の確認') + '：') + countsHtml(p.j.msg, p.j.groups)}</span>` : ''}${p.para && p.places?.paragraph ? `<span class="pj"> 同じ段落の中の違い ${countHtml(`${p.para}か所`, p.places.paragraph)}</span>` : ''}${whatHtml({ ...p, page: f.page, parts: null }) || `<div class="what">${esc(p.show || '')}</div>`}</div>`).join('')}</div>`;
     const q = s => `「${esc(clipMid(s || ''))}」`;
     if (f.cat === 'J') { const [a, z] = f.j.ctx.map(esc); return `<div class="rows"><span class="lb">成果物</span><span class="tx">${a}<mark>${esc(f.show)}</mark>${z}</span>${f.j.want ? `<span class="lb">候補</span><span class="tx">${a}<ins>${esc(f.j.want)}</ins>${z}</span>` : ''}</div>`; }
     if (f.lint) { const [a, z] = f.lint.ctx.map(esc); return `<div class="rows"><span class="lb">成果物</span><span class="tx">${a}<mark>${esc(f.lint.c)}</mark>${z}</span><span class="lb">候補</span><span class="tx">${a}<ins>${esc(f.lint.want)}</ins>${z}</span></div>`; }
@@ -250,24 +309,29 @@
       if (f.s3.look) return '<div class="what">赤字のない所で、見た目（図版・色・大きさ・位置など）が旧版から変わっています。切り抜きで確認</div>';
       const at = f.show ? `赤字の箇所 ${q(f.show)}` : '赤字';
       if (f.s3.still) return `<div class="what">${at} → 近くは旧版から変わっていません。直す指示なら直っていません（見本・参考として書いた赤字なら問題ありません）${f.s3.far ? '。少し離れた所は変わっているので、赤字の指す先も確認' : ''}</div>`;
-      const n = [f.s3.nt ? `文字 ${+f.s3.nt}か所` : '', f.s3.nr ? `見た目 ${+f.s3.nr}か所` : ''].filter(Boolean).join('・');
+      const n = [f.s3.nt ? `文字 ${countHtml(`${+f.s3.nt}か所`, f.places?.text, '文字の変化')}` : '', f.s3.nr ? `見た目 ${countHtml(`${+f.s3.nr}か所`, f.places?.look, '見た目の変化')}` : ''].filter(Boolean).join('・');
       return `<div class="what">${at} → 近くが旧版から変わっています${n ? `（${n}）` : ''}。赤字どおりか、切り抜きで確認</div>`;
     }
-    if (f.segs && !f.same) return diffRows(f.segs, f.fromOld ? '旧版' : '原稿', f.para ? Infinity : MAXG);
+    if (f.segs && !f.same) return diffRows(f.segs, f.fromOld ? '旧版' : '原稿', f.para ? Infinity : MAXG, f);
     if (f.same) return `<div class="what">文字は同じで、${f.color ? '色' : '見た目（書体・太さ・位置・色など）'}だけが違います</div>`;
     if (f.cat === 'B' || f.cat === 'B2') return f.ins ? `<div class="what">${q(geta(f.ins[0]))}と${q(geta(f.ins[1]))}の間に入れる赤字 → 修正後も何も入っていません</div>` : `<div class="what">${f.show ? '赤字の箇所 ' + q(geta(f.show)) : 'この位置の赤字'} → 修正後も変わっていません</div>`;
     if (f.cat === 'D') {   // 指示(全体指示・以下同様)と、修正後の状態を分けて示す
-      const now = f.guess ? `<span class="tx">${q(f.frm)}のまま（このページに ${+f.spotN || 1}か所）</span>` : f.check === '未統一' || f.check.includes('漏れ') ? `<span class="tx ng">${q(f.frm)}のまま</span>` : f.check.startsWith('展開済み') ? `<span class="tx okc">${q(f.to)}に直っている</span>` : '<span class="tx">別の形に変わっている（切り抜きで確認）</span>';
-      return `<div class="rows"><span class="lb">${(f.how || '').startsWith('同じ変更') ? 'ほかの箇所' : '指示'}</span><span class="tx"><del>${esc(f.frm)}</del> → <ins>${esc(f.to || '')}</ins>${f.how ? `<span class="more">（${esc(f.how === '同じ語の他の箇所（以下同様の候補）' ? '別の箇所の赤字' : f.how)}）</span>` : ''}</span><span class="lb">ここ</span>${now}</div>`;
+      const now = f.guess ? `<span class="tx">${q(f.frm)}のまま（このページに ${countHtml(`${+f.spotN || 1}か所`, f.places?.spots, f.frm)}）</span>` : f.check === '未統一' || f.check.includes('漏れ') ? `<span class="tx ng">${q(f.frm)}のまま</span>` : f.check.startsWith('展開済み') ? `<span class="tx okc">${q(f.to)}に直っている</span>` : '<span class="tx">別の形に変わっている（切り抜きで確認）</span>';
+      return `<div class="rows"><span class="lb">${(f.how || '').startsWith('同じ変更') ? 'ほかの箇所' : '指示'}</span><span class="tx"><del>${esc(f.frm)}</del> → <ins>${esc(f.to || '')}</ins>${f.how ? `<span class="more">（${oneCountHtml(f.how === '同じ語の他の箇所（以下同様の候補）' ? '別の箇所の赤字' : f.how, rulePlacesOf(f))}）</span>` : ''}</span><span class="lb">ここ</span>${now}</div>`;
     }
     if (f.cat === 'M') return `<div class="what">${q(f.show)}</div>`;
     if (f.fromOld === 'annot') return `<div class="what">${esc(f.how)}${f.show ? `：「${esc(f.show.replace(/\s*\n\s*/g, ' ／ '))}」` : '（コメントなし）'}</div>`;   // 注釈の種類とコメントの文字(全文)
     if (f.cat === 'K') return '';   // 指示文は下の行に出す
     if (f.cat === 'W') return `<div class="what">${q(f.show)}</div>`;
     if (f.cat === 'I') return `<div class="what">成果物の文字：${esc(longCut(f.show))}</div>`;
-    if (f.cat === 'U') return `<div class="what">このページで、文字が図形になっている所 ${+f.spotN || 1}か所（ページの表示で枠を確認）</div>`;
+    if (f.cat === 'U') return `<div class="what">このページで、文字が図形になっている所 ${countHtml(`${+f.spotN || 1}か所`, f.places?.spots, '図形になっている文字')}（ページの表示で枠を確認）</div>`;
     if (f.shape) return '<div class="what">見た目が変わっています（文字データがないため、切り抜きで確認）</div>';
-    if (f.fromOld === 'move') return `<div class="what">${esc(f.show)}</div>`;
+    if (f.fromOld === 'move') {
+      const moved = f.places?.moved, differences = f.places?.differences, split = f.show.indexOf('中身に違い');
+      const text = split < 0 ? oneCountHtml(f.show, moved, '移動した所')
+        : oneCountHtml(f.show.slice(0, split), moved, '移動した所') + oneCountHtml(f.show.slice(split), differences, '中身の違い');
+      return `<div class="what">${text}</div>`;
+    }
     if (f.fromOld === 'look' && f.replaced) return `<div class="what">前の中身がなく、${esc(f.show)}になっています</div>`;
     if (f.fromOld === 'look' && f.inMove) return '<div class="what">動かした範囲の中で、見た目（写真・図・色・線など）が違います</div>';
     if (f.fromOld === 'look' && f.lookText) return `<div class="what">${q(f.show)}の見た目（色・太さ・書体など）が変わっています（字は同じ）</div>`;
@@ -519,14 +583,14 @@
   const dropRes = () => { for (const u of urlsOf(S.res)) URL.revokeObjectURL(u); S.res = null; $('printPages').innerHTML = ''; };
   async function show(res) {
     if (S.res && S.res !== res) dropRes();
-    S.res = res; S.sel = null; S.page = 0; S.runMode = res.mode || 'marks';
+    S.res = res; S.sel = null; S.place = null; S.page = 0; S.runMode = res.mode || 'marks';
     S.only = null; S.zoom = 1; S.vc = { L: null, R: null }; S.warned = false;   // 新しい結果は、絞り込み・拡大なしで出す
     S.imgs = res.pages.map(p => ({ L: null, R: null, A: null, Lurl: p.left ? p.left.url : null, Rurl: p.right ? p.right.url : null, lw: p.left ? p.left.w : 0, lh: p.left ? p.left.h : 0, rw: p.right ? p.right.w : 0, rh: p.right ? p.right.h : 0, region: p.region }));
     S.cache = new Map();
     if (S.imgs.length) await ensure(0);   // 成果物だけのチェックで項目がないときは、表示するページがない
     $('results').classList.remove('hidden');
     $('tabs').innerHTML = res.pages.map((_, i) => `<button class="btn small ${i === 0 ? 'on' : ''}" data-p="${i}" title="${esc(pageLabel(i + 1))}">${i + 1}</button>`).join('');
-    $('tabs').querySelectorAll('button').forEach(b => b.onclick = () => { S.page = +b.dataset.p; S.vc = { L: null, R: null }; drawPage(); });
+    $('tabs').querySelectorAll('button').forEach(b => b.onclick = () => { S.page = +b.dataset.p; S.place = null; S.vc = { L: null, R: null }; drawPage(); });
     //   パタパタ表示: 重ねて比べる相手(同じレイアウトの旧版・原稿)のあるページ・項目がなければ、ボタンを出さない
     const canFlip = res.pages.some((_, i) => pageFlip(i)) || res.findings.some(f => itemFlip(f));
     $('flipBtn').hidden = !canFlip; if (!canFlip && S.flip) setFlip(false);
@@ -541,10 +605,11 @@
     //   ページ数: 結果のページ(原稿のページごと)。成果物だけのチェックで項目がないときは、チェックした成果物のページ数
     const nNew = (res.newParts || []).reduce((n, x) => n + x.pages, 0);
     $('sumNote').textContent = res.pages.length ? res.pages.length + 'ページ' : `成果物 ${nNew}ページ`;
-    const notes = [S.opened ? `保存した結果を開いています（${S.opened}）。照合し直してはいません` : '', ruleNote.replace(/^／/, ''), ...res.warn, optOff.size ? `詳細設定で外した項目に当たる${nOff}件は出していません` : '', res.markParts && res.markParts.length ? 'ページの対応：' + mapSummary() : ''].filter(Boolean);
+    placeLists.notes = [];
+    const notes = [S.opened ? `保存した結果を開いています（${S.opened}）。照合し直してはいません` : '', ruleNote.replace(/^／/, ''), ...res.warn.map((text, i) => ({ text, places: res.warnPlaces?.[i] })), optOff.size ? `詳細設定で外した項目に当たる${nOff}件は出していません` : '', res.markParts && res.markParts.length ? 'ページの対応：' + mapSummary() : ''].filter(Boolean).map(note => typeof note === 'string' ? { text: note } : note);
     //   比べていない・確かめていない所の知らせ(ページが当たらない・文字データがないなど)は、見逃しにつながるので目立たせる
-    const GAP = /比べていません|比べられませんでした|照合していません|見つかりませんでした|確かめていません|行っていません|うまく合いません/, gaps = notes.filter(t => GAP.test(t)).length;
-    $('notes').innerHTML = notes.map(t => `<li${GAP.test(t) ? ' class="nocmp"' : ''}>${esc(t)}</li>`).join('');
+    const GAP = /比べていません|比べられませんでした|照合していません|見つかりませんでした|確かめていません|行っていません|うまく合いません/, gaps = notes.filter(n => GAP.test(n.text)).length;
+    $('notes').innerHTML = notes.map(({ text, places }) => `<li${GAP.test(text) ? ' class="nocmp"' : ''}>${oneCountHtml(text, places, '', 'notes')}</li>`).join('');
     //   お知らせ: ふだんは畳んで件数だけ。項目が1件もないとき(なぜ0件かが分かるように)と、比べていない所の知らせがあるときは開いておく
     $('notesBox').hidden = !notes.length; $('notesSum').textContent = gaps ? `お知らせ ${notes.length}件（比べていない所があります）` : `お知らせ ${notes.length}件`;
     $('notesBox').classList.toggle('warn', gaps > 0);
@@ -741,6 +806,7 @@
   let observer = null;
   function renderList() {
     const F = S.res.findings.filter(visible).sort(cmp), list = $('list');
+    placeLists.list = [];
     if (observer) observer.disconnect();
     //   絞り込み中は、そのことを一覧の上に示す(見落とさないように)。ページの枠の色の説明は、出ている色だけ
     $('fnote').hidden = !S.only;
@@ -749,10 +815,10 @@
     renderProgress();
     if (!F.length) { list.innerHTML = '<div class="empty">表示する項目はありません</div>'; return; }
     list.innerHTML = F.map((f, k) => {
-      const v = S.verdict[f.id] || {}, [title, todo] = verdictOf(f);
+      const v = S.verdict[f.id] || {}, [title, todo] = verdictOf(f), description = todoHtml(f, todo);
       return `<div class="item ${S.sel === f.id ? 'sel' : ''} ${isLight(f) ? 'light' : ''}" data-id="${+f.id}" style="--c: var(--c-${colorOf(f)})">
-        <div class="hd"><span class="pnum">${k + 1}</span><span class="selmark">選択中</span><span class="tag" title="${esc(todo)}">${esc(title)}</span><span class="todo ${f.cat === 'J' || f.rec || f.merge ? 'keep' : ''}">${esc(todo)}</span><span class="pg" title="${esc(pageLabel(f.page))}">p.${+f.page}${f.ref ? ' ' + esc(f.goneN && f.refs.length > 1 ? `${f.refs[0]}〜${f.refs[f.refs.length - 1]}` : f.refs ? f.refs.slice(0, 3).join('・') + (f.refs.length > 3 ? ' ほか' : '') : f.ref) : ''}</span></div>
-        ${whatHtml(f)}${f.more ? `<div class="meta">同じ違いが全部で ${+f.more} か所あります（ページの表示で枠を確認）</div>` : ''}${f.vsOld && !f.fromOld ? `<div class="meta">旧版：${f.vsOld === 'same' ? (f.cat === 'T' ? '同じ（前回のまま。直っていない可能性）' : '同じ') : (f.cat === 'T' ? '旧版からも変わっています' : '旧版から変わっています（原稿にない変更）')}</div>` : ''}${f.goneN ? `<div class="meta" title="原稿のうち載せない部分なら OK にしてください">成果物に見当たらない${f.refs && f.refs.length ? '行' : 'まとまり'}が ${+f.goneN} 続いています${f.refs && f.refs.length ? `（${esc(f.refs[0])}〜${esc(f.refs[f.refs.length - 1])}）` : ''}</div>` : ''}${markOf(f)}
+        <div class="hd"><span class="pnum">${k + 1}</span><span class="selmark">選択中</span><span class="tag" title="${esc(todo)}">${esc(title)}</span><span class="todo ${f.cat === 'J' || f.rec || f.merge || description.includes('class="place-toggle"') ? 'keep' : ''}">${description}</span><span class="pg" title="${esc(pageLabel(f.page))}">p.${+f.page}${f.ref ? ' ' + esc(f.goneN && f.refs.length > 1 ? `${f.refs[0]}〜${f.refs[f.refs.length - 1]}` : f.refs ? f.refs.slice(0, 3).join('・') + (f.refs.length > 3 ? ' ほか' : '') : f.ref) : ''}</span></div>
+        ${whatHtml(f)}${f.more ? `<div class="meta">同じ違いが全部で ${countHtml(`${+f.more} か所`, f.places?.repeated, '同じ違い')}あります（ページの表示で枠を確認）</div>` : ''}${f.vsOld && !f.fromOld ? `<div class="meta">旧版：${f.vsOld === 'same' ? (f.cat === 'T' ? '同じ（前回のまま。直っていない可能性）' : '同じ') : (f.cat === 'T' ? '旧版からも変わっています' : '旧版から変わっています（原稿にない変更）')}</div>` : ''}${f.goneN ? `<div class="meta" title="原稿のうち載せない部分なら OK にしてください">成果物に見当たらない${f.refs && f.refs.length ? '行' : 'まとまり'}が ${+f.goneN} 続いています${f.refs && f.refs.length ? `（${esc(f.refs[0])}〜${esc(f.refs[f.refs.length - 1])}）` : ''}</div>` : ''}${markOf(f)}
         ${itemFlip(f) ? `<div class="flipbar"><button class="btn small flipb" title="${esc(itemFlip(f).label)}と成果物を同じ所に重ねて、交互に表示します（キー：P）。ページの表示も同じように切り替わります">${S.flip ? 'パタパタを止める' : 'パタパタで見る'}</button></div>` : ''}
         <div class="crops">${f.old ? '<figure><canvas data-side="O" width="300" height="130"></canvas><figcaption>旧版</figcaption></figure>' : ''}${f.newOnly ? '' : '<figure><canvas data-side="L" width="300" height="130"></canvas><figcaption>原稿</figcaption></figure>'}<figure><canvas data-side="R" width="300" height="130"></canvas><figcaption>成果物${f.approx ? '（およその位置）' : ''}</figcaption></figure>${f.noteBox ? '<figure class="note"><canvas data-side="N" width="300" height="80"></canvas><figcaption>赤字の書き込み</figcaption></figure>' : ''}</div>
         <div class="judge"><button class="btn small ${v.v === 'ok' ? 'on' : ''}" data-v="ok">OK</button><button class="btn small ${v.v === 'fix' ? 'on' : ''}" data-v="fix">要修正</button><button class="btn small ${v.v === 'hold' ? 'on' : ''}" data-v="hold">保留</button><input placeholder="メモ" value="${esc(v.memo || '')}" title="キー：1 OK・2 要修正・3 保留／↑↓ 前後の項目${itemFlip(f) ? '／P パタパタ／D 差分を赤で' : ''}"></div>
@@ -763,7 +829,7 @@
     list.querySelectorAll('.item').forEach(el => {
       observer.observe(el);
       const id = +el.dataset.id;
-      el.onclick = ev => { if (ev.target.closest('.judge')) return; if (ev.target.closest('.flipb')) { if (S.sel !== id) select(id, false); setFlip(!S.flip); return; } select(id, false); };
+      el.onclick = ev => { if (ev.target.closest('.judge, .place-toggle, .place-list')) return; if (ev.target.closest('.flipb')) { if (S.sel !== id) select(id, false); setFlip(!S.flip); return; } select(id, false); };
       if (S.sel === id) updFlipFig(el);
       el.querySelectorAll('.judge button').forEach(b => b.onclick = () => judge(id, b.dataset.v));
       el.querySelector('.judge input').oninput = e => { const v = S.verdict[id] || {}; v.memo = e.target.value; S.verdict[id] = v; save(); };
@@ -810,7 +876,7 @@
   //   キー操作(一覧の項目を選んでいるとき): ↑↓ 前・次の項目、1 OK・2 要修正・3 保留(付けたら次の項目へ)。文字を入れる欄では使わない
   document.addEventListener('keydown', ev => {
     if (!S.res || S.sel == null || $('results').classList.contains('hidden') || !$('savePop').hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
-    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"], .place-toggle, .place-row')) return;
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); stepItem(ev.key === 'ArrowDown' ? 1 : -1); return; }
     const val = { 1: 'ok', 2: 'fix', 3: 'hold' }[ev.key];
     if (!val) return;
@@ -823,7 +889,7 @@
     const k = ev.key === 'p' || ev.key === 'P' ? 'flip' : ev.key === 'd' || ev.key === 'D' ? 'diff' : null;
     if (!k) return;
     if (!S.res || $('results').classList.contains('hidden') || $(k + 'Btn').hidden || !$('savePop').hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
-    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"], .place-toggle, .place-row')) return;
     ev.preventDefault(); if (k === 'flip') setFlip(!S.flip); else setDiff(!S.diff);
   });
   $('flipBtn').onclick = () => setFlip(!S.flip);
@@ -880,16 +946,18 @@
     });
   }
 
-  function select(id, fromViewer, keepView) {
-    const prev = S.sel; S.sel = id; const f = S.res.findings[id];
+  function select(id, fromViewer, keepView, place = null) {
+    const prev = S.sel; S.sel = id; S.place = place; const f = S.res.findings[id];
     document.querySelectorAll('.item').forEach(el => el.classList.toggle('sel', +el.dataset.id === id));
     //   切り抜きの枠の色を変える(前に選んでいた項目は項目の色に戻す)。まだ描いていないものは、画面に入ったときに描く
     for (const x of new Set([prev, id])) { const el = x != null && document.querySelector(`.item[data-id="${x}"]`); if (el) updFlipFig(el); if (el && el.dataset.drawn) drawCrops(el); }
     renderLegend();
     if (fromViewer) { const el = document.querySelector(`.item[data-id="${id}"]`); if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
-    if (S.page !== f.page - 1) S.vc = { L: null, R: null };
-    S.page = f.page - 1;
-    if (S.zoom > 1 && !keepView) centerOn(f);
+    const page = (place || f).page - 1;
+    if (S.page !== page) S.vc = { L: null, R: null };
+    S.page = page;
+    if (place) { const center = mid([place.box]); S.vc = { L: center, R: center }; }
+    else if (S.zoom > 1 && !keepView) centerOn(f);
     drawPage(true);
   }
   //   拡大したときの中心(ページの画素): 項目の枠の真ん中。片側に枠がなければ、もう片側と同じ所
@@ -970,7 +1038,8 @@
       if (VR) clip(VR, () => { for (const n of rside(f)) put(VR, f.id, n, plain); });
     }
     ctx.globalAlpha = 1;
-    if (sf) {
+    const place = S.place;
+    if (sf || place) {
       const SEL = css.getPropertyValue('--sel').trim();
       const hi = dash => r => {
         ctx.save(); ctx.strokeStyle = ctx.fillStyle = SEL;
@@ -979,14 +1048,22 @@
         ctx.globalAlpha = 1; ctx.lineWidth = 2.5; if (dash) ctx.setLineDash([5, 3]); ctx.strokeRect(...r);
         ctx.restore();
       };
-      if (VL) clip(VL, () => { for (const b of marks(sf, 'L')) put(VL, sf.id, b, hi(false)); for (const b of sf.moreBoxes || []) put(VL, sf.id, b, hi(true)); });
-      if (VR && fl && S.phase === 0) clip(VR, () => { for (const n of aBoxes(sf, fl)) put(VR, sf.id, n, hi(false)); });
-      else if (VR) clip(VR, () => { for (const n of marks(sf, 'R')) put(VR, sf.id, n, hi(!!sf.approx)); for (const n of sf.moreNboxes || []) put(VR, sf.id, n, hi(true)); });
+      if (place) {
+        const view = place.side === 'L' ? VL : VR;
+        if (view) clip(view, () => hi(false)(rectOf(view, place.box)));
+      } else {
+        if (VL) clip(VL, () => { for (const b of marks(sf, 'L')) put(VL, sf.id, b, hi(false)); for (const b of sf.moreBoxes || []) put(VL, sf.id, b, hi(true)); });
+        if (VR && fl && S.phase === 0) clip(VR, () => { for (const n of aBoxes(sf, fl)) put(VR, sf.id, n, hi(false)); });
+        else if (VR) clip(VR, () => { for (const n of marks(sf, 'R')) put(VR, sf.id, n, hi(!!sf.approx)); for (const n of sf.moreNboxes || []) put(VR, sf.id, n, hi(true)); });
+      }
     }
     if (fl && VR) flipBadge(ctx, VR.ox + 8, 8, S.phase === 0, fl.label);
     geo = { boxes, VL, VR, H };
     if (Z > 1) $('vscroll').scrollTop = 0;
-    else if (scrollToSel && S.sel !== null) { const f = S.res.findings[S.sel]; $('vscroll').scrollTo({ top: Math.max(0, f.box[1] * sL0 - 150), behavior: 'smooth' }); }
+    else if (scrollToSel && place) {
+      const scale = place.side === 'L' ? sL0 : sR0;
+      $('vscroll').scrollTo({ top: Math.max(0, mid([place.box])[1] * scale - $('vscroll').clientHeight / 2), behavior: 'smooth' });
+    } else if (scrollToSel && S.sel !== null && sf) $('vscroll').scrollTo({ top: Math.max(0, sf.box[1] * sL0 - 150), behavior: 'smooth' });
     $('zLbl').textContent = Z > 1 ? Math.round(Z * 100) + '%' : '全体'; $('zOut').disabled = Z <= 1; $('zIn').disabled = Z >= ZL[ZL.length - 1];
   }
   //   拡大・縮小。at: Ctrl＋ホイールのときのポインタの位置(その下の所を動かさない)
@@ -1217,6 +1294,12 @@
     const flipOf = fl => (fl && typeof fl === 'object' ? (int(fl.old) != null ? { old: int(fl.old), M: m5(fl.M) } : fl.src ? { src: true } : null) : null);
     const pages = r.pages.map(pg => { pg = pg && typeof pg === 'object' ? pg : {}; return { kind: str(pg.kind), q: int(pg.q) ?? -1, src: int(pg.src), label: pg.label == null ? null : str(pg.label), crop: box4(pg.crop), region: box4(pg.region), left: img(pg.left), right: img(pg.right), base: img(pg.base), flip: flipOf(pg.flip) }; });
     const P = Math.max(1, pages.length);
+    const cleanPlaces = items => Array.isArray(items) ? items.flatMap(h => {
+      const page = int(h?.page), box = box4(h?.box), side = h?.side === 'L' ? 'L' : 'R', pg = pages[page - 1];
+      return box && (side === 'L' ? pg?.left : pg?.right) ? [{ page, box, side, show: str(h.show), ctx: pair(h.ctx) }] : [];
+    }) : [];
+    const cleanGroups = groups => Array.isArray(groups) ? groups.filter(g => g && int(g.count) > 0 && Number.isInteger(g.offset) && g.offset >= 0)
+      .map(g => ({ count: g.count, offset: g.offset, label: str(g.label), items: cleanPlaces(g.items) })) : [];
     //   (同じ所をまとめた項目の中の項目(parts)も、同じようにそろえる。中の項目の中には入れない)
     const clean = (f0, i, deep) => {
       const f = f0 && typeof f0 === 'object' ? f0 : {}, g = { ...f, id: i, page: Math.min(P, Math.max(1, Math.round(num(f.page)) || 1)), cat: str(f.cat), label: str(f.label), box: box4(f.box) || [0, 0, 0, 0], nbox: box4(f.nbox), show: str(f.show), how: str(f.how), note: str(f.note), check: str(f.check) };
@@ -1230,7 +1313,10 @@
       if ('segs' in f) g.segs = Array.isArray(f.segs) ? f.segs.filter(x => Array.isArray(x) && ['=', '-', '+'].includes(x[0])).map(x => [x[0], str(x[1])]) : [];
       if ('refs' in f) g.refs = Array.isArray(f.refs) ? f.refs.map(str) : [];
       if ('ins' in f) g.ins = Array.isArray(f.ins) ? pair(f.ins) : null;
-      if (f.j || g.cat === 'J') { const j = f.j && typeof f.j === 'object' ? f.j : {}; g.j = { ...j, kind: str(j.kind), msg: str(j.msg), want: str(j.want), ctx: pair(j.ctx) }; }
+      if (f.j || g.cat === 'J') { const j = f.j && typeof f.j === 'object' ? f.j : {}; g.j = { ...j, kind: str(j.kind), msg: str(j.msg), want: str(j.want), ctx: pair(j.ctx), groups: cleanGroups(j.groups) }; }
+      if ('rulePlace' in f) g.rulePlace = int(f.rulePlace);
+      if (f.places && typeof f.places === 'object') g.places = Object.fromEntries(Object.entries(f.places).map(([k, items]) => [k, cleanPlaces(items)]));
+      else delete g.places;
       if (f.lint) g.lint = { c: str(f.lint.c), want: str(f.lint.want), ctx: pair(f.lint.ctx) };
       if (f.s3) g.s3 = { still: !!f.s3.still, far: !!f.s3.far, look: !!f.s3.look, nt: num(f.s3.nt), nr: num(f.s3.nr) };
       if (f.old) g.old = { p: int(f.old.p) ?? -1, box: box4(f.old.box), M: m5(f.old.M) };
@@ -1251,7 +1337,9 @@
     return {
       findings, pages, oldPages: Array.isArray(r.oldPages) ? r.oldPages.map(img) : [],
       rules: Array.isArray(r.rules) ? r.rules.map(x => ({ frm: str(x && x.frm), to: str(x && x.to), how: str(x && x.how) })) : [],
-      warn: Array.isArray(r.warn) ? r.warn.map(str) : [], seconds: num(r.seconds), mode: MODES[r.mode] ? r.mode : 'marks',
+      rulePlaces: Array.isArray(r.rulePlaces) ? r.rulePlaces.map(cleanPlaces) : [],
+      warn: Array.isArray(r.warn) ? r.warn.map(str) : [],
+      warnPlaces: Object.fromEntries(Object.entries(r.warnPlaces || {}).map(([i, items]) => [i, cleanPlaces(items)])), seconds: num(r.seconds), mode: MODES[r.mode] ? r.mode : 'marks',
       markParts: parts(r.markParts) || [], newParts: parts(r.newParts) || [], oldParts: parts(r.oldParts),
     };
   }

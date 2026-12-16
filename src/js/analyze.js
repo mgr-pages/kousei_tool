@@ -1094,6 +1094,10 @@
       const nt = g.hits.filter(x => 'after' in x).length, nr = g.hits.length - nt;
       const f = add(p + 1, 'A', bx(g.box), g.under, '赤字（紙）', '', '', g.hits.length ? bx(PC.union(g.hits.map(x => loc(x.box)))) : bx(g.box));
       f.s3 = { nt, nr };
+      f.places = {
+        text: g.hits.filter(x => 'after' in x).map(x => placeAt(p + 1, bx(loc(x.box)), textOf(x))),
+        look: g.hits.filter(x => !('after' in x)).map(x => placeAt(p + 1, bx(loc(x.box)), '見た目の変化')),
+      };
     }
     for (const t of d.ptexts) {
       const f = add(p + 1, t.near ? 'A' : 'C2', bx(t.box), textOf(t), t.near ? '赤字の近くの文字の変化' : '赤字のない所の文字の変化', '', '', bx(t.box));
@@ -1141,6 +1145,16 @@
     if (i0 < 0) return null;
     return [cs.slice(Math.max(0, i0 - n), i0).map(c => c[0]).join(''), cs.slice(i1 + 1, i1 + 1 + n).map(c => c[0]).join('')];
   }
+  // 一覧から開く位置。box は結果ページの表示用の画素で持つ。
+  function placeAt(page, box, show = '', ctx = null, side = 'R') {
+    return { page, box, show, ctx, side };
+  }
+  function textChangePlace(page, box, segs, side) {
+    const show = ['-', '+'].map(t => segs.filter(g => g[0] === t).map(g => g[1]).join('')).join('→');
+    const ctx = [segs[0], segs[segs.length - 1]].map(g => g?.[0] === '=' ? g[1] : '');
+    return placeAt(page, box, show, ctx, side);
+  }
+
   // どの箇所にも共通する前後の文字(同じ変更が何か所にもあるとき、語の形にそろえる)
   function commonCtx(cx) {
     if (!cx.length || cx.some(c => !c)) return ['', ''];
@@ -1984,7 +1998,7 @@
           const its = g.sort((p, q) => p.a - q.a).map(sp => sp.item), olds = its.map(x => x.old).filter(Boolean), p0 = olds.length ? olds[0].p : null;
           items.push({
             kind: segs.some(x => x[0] === '+') ? 'add' : 'del', variant: its.every(x => x.variant), text: its.map(x => x.text).join('…'),
-            segs, nbox: PC.union(its.map(x => x.nbox)), pnb: its.map(x => x.nbox), spots: g.length,
+            segs, nbox: PC.union(its.map(x => x.nbox)), pnb: its.map(x => x.nbox), spots: g.length, changes: its,
             old: olds.length ? { p: p0, box: PC.union(olds.filter(x => x.p === p0).map(x => x.box)), T: olds[0].T } : null, ocr: its.some(x => x.ocr),
           });
         }
@@ -1999,7 +2013,7 @@
         }
         const o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
         const rel = b => [(b[0] - o0[0]) * k, (b[1] - o0[1]) * k, (b[2] - o0[0]) * k, (b[3] - o0[1]) * k];
-        (d.olds || (d.olds = [])).push({ ...x, nbox: rel(x.nbox), pnb: x.pnb ? x.pnb.map(rel) : null, old: x.old && { p: x.old.p, box: x.old.box, M: pxM(x.old.T, o0) } });
+        (d.olds || (d.olds = [])).push({ ...x, nbox: rel(x.nbox), pnb: x.pnb ? x.pnb.map(rel) : null, changes: x.changes?.map(y => ({ ...y, nbox: rel(y.nbox) })), old: x.old && { p: x.old.p, box: x.old.box, M: pxM(x.old.T, o0) } });
       }
     }
   }
@@ -2893,7 +2907,8 @@
           const O = m.p === mp.p ? OI : spare.get(m.p).img, M = [1, 0, m.t[0] - o0[0] * k, m.t[1] - o0[1] * k, 1];
           const inBox = (b, mg = 8) => { const [x, y] = PC.center(b); return [m.box, ...m.more].some(r => x >= r[0] - mg && x <= r[2] + mg && y >= r[1] - mg && y <= r[3] + mg); };
           const sameAt = b => { const bb = [b[0] - 2, b[1] - 2, b[2] + 2, b[3] + 2]; return shiftDiff(NW, O, m.t[0], m.t[1], bb, 1).cnt <= Math.max(3, 0.005 * (bb[2] - bb[0]) * (bb[3] - bb[1])); };
-          let absorbed = 0, textIn = 0;
+          let absorbed = 0;
+          const textIn = [];
           for (const e of ds) {
             if (!e.olds) continue;
             const e0 = e.crop ? [e.crop[0], e.crop[1]] : [0, 0];
@@ -2902,11 +2917,11 @@
                 if (!x.old || x.old.p !== m.p || !x.old.box) return true;
                 const at = [x.old.box[0] + m.t[0], x.old.box[1] + m.t[1], x.old.box[2] + m.t[0], x.old.box[3] + m.t[1]];   // 動かしたあとの所
                 if (inBox(at) && sameAt(at)) { absorbed++; return false; }
-                if (inBox(at, 0)) textIn++;   // 動かした範囲の中で消えた字(中身の違い)
+                if (inBox(at, 0)) textIn.push({ box: at, show: x.text });   // 動かした範囲の中で消えた字(中身の違い)
               } else {
                 const nb = [x.nbox[0] + e0[0] * k, x.nbox[1] + e0[1] * k, x.nbox[2] + e0[0] * k, x.nbox[3] + e0[1] * k];
                 if (inBox(nb) && sameAt(nb)) { absorbed++; return false; }
-                if (inBox(nb, 0)) textIn++;
+                if (inBox(nb, 0)) textIn.push({ box: nb, show: x.text });
               }
               return true;
             });
@@ -2915,10 +2930,10 @@
           const dir = dirOf(v);
           const vm = { p: m.p, t: v, boxes: [m.box, ...m.more].map(b => b.map(x => x / k)), o0 };
           if (!cross) vmoves.push(vm);
-          const diffN = m.rest.length + textIn;
+          const diffN = m.rest.length + textIn.length;
           const show = (cross ? `${oldName(m.p)}から移ってきた所` : `${dir || 'わずかに'}移動`) + `（${m.more.length ? `${1 + m.more.length}か所。` : ''}${diffN ? `中身に違い ${diffN}か所：別の項目` : '中身は同じ'}）`;
           if (cross) OLD.movedFrom.add(m.p);
-          (d.moves || (d.moves = [])).push(vm.item = { nbox: rel(m.box, o0), more: m.more.map(b => rel(b, o0)), show, same: !diffN, cross, n: m.n, absorbed, old: { p: m.p, box: [m.box[0] - m.t[0], m.box[1] - m.t[1], m.box[2] - m.t[0], m.box[3] - m.t[1]], M } });
+          (d.moves || (d.moves = [])).push(vm.item = { nbox: rel(m.box, o0), more: m.more.map(b => rel(b, o0)), show, differences: [...m.rest.map(box => ({ box, show: '見た目の変化' })), ...textIn].map(x => ({ ...x, box: rel(x.box, o0) })), same: !diffN, cross, n: m.n, absorbed, old: { p: m.p, box: [m.box[0] - m.t[0], m.box[1] - m.t[1], m.box[2] - m.t[0], m.box[3] - m.t[1]], M } });
           if (m.repl.length) {   // 旧版の中身が、移ってきた中身に置き換わった所(この動きで1件。旧版の切り抜きは、その所の旧版の中身)
             const r = m.repl[0], rPt = r.map(v => v / k);
             (d.looks || (d.looks = [])).push({ nbox: rel(r, o0), more: m.repl.slice(1).map(b => rel(b, o0)), text: null, replaced: cross ? oldName(m.p) : '旧版の同じページ', old: { p: mp.p, box: PC.mapBox(PC.invT(mp.Tr), rPt).map(v => v * k), M: pxM(mp.Tr, o0) } });
@@ -3499,6 +3514,12 @@
         if (x.ocr || rest.some(y => y.ocr)) f.ocr = true;
         if (x.vsOld && !rest.length) f.vsOld = x.vsOld;
         if (x.goneN) Object.assign(f, { goneN: x.goneN, refs: x.refs, moreBoxes: x.moreBoxes, moreNboxes: [] });
+        if (rest.length) {
+          f.places = { repeated: [x, ...rest].map(y => {
+            const box = y.pnboxes.length ? PC.union(y.pnboxes) : PC.union(y.pboxes) || y.nbox;
+            return textChangePlace(p + 1, box, y.segs, y.pnboxes.length || !y.pboxes.length ? 'R' : 'L');
+          }) };
+        }
         if (rest.length) Object.assign(f, { more: rest.length + 1, moreBoxes: rest.flatMap(y => y.pboxes.length ? y.pboxes : [y.box]), moreNboxes: rest.flatMap(y => y.pnboxes.length ? y.pnboxes : [y.nbox]), refs: [x, ...rest].map(y => y.ref).filter(Boolean) });
       }
     }
@@ -3585,7 +3606,7 @@
         if (g.fs.length < 2) continue;
         const base = g.fs.slice().sort((a, b) => rk(a) - rk(b) || pos(a, b))[0];
         //   中の項目: 表示に使うものだけを写す(位置の順)。成果物だけで見るチェックは、その中身(j)・重さ(level)も
-        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, sorts: f.sorts, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
+        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, sorts: f.sorts, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, places: f.places, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
         const seen = new Set();
         base.pnboxes = g.bs.filter(b => { const k = b.map(Math.round).join(','); if (seen.has(k)) return false; seen.add(k); return true; });
         base.moreNboxes = []; base.nbox = PC.union(g.bs).map(Math.trunc); base.box = base.nbox.slice();
@@ -3673,7 +3694,7 @@
       return v;
     };
     //   紙の赤字原稿と旧版があるとき: 旧版の各ページが成果物のどのページに当たるか(赤字原稿が旧版を刷ったものなら、変化は旧版と成果物のPDFどうしで求める)
-    let OLDP = null; const s3 = [];
+    let OLDP = null; const s3 = [], warningIndices = {}, warnPlaces = {};
     if (opts.oldDoc && npages) {
       const osrc = { numPages: opts.oldDoc.numPages, page: p => ({ doc: opts.oldDoc, i: p }), label: () => null, image: async p => ({ img: await PC.renderPage(opts.oldDoc, p, 300, false), dpi: 300 }) };
       for (let p = 0; p < npages; p++) if (!src.page(p).virt && pairs[p].q >= 0 && pairs[p].same && (await src.kind(p)) !== 'annot') { OLDP = await PC.pairPages(osrc, newDoc, (s, f) => G.at('oldp', '旧版との対応：' + s, f), '旧版'); break; }
@@ -3779,8 +3800,10 @@
     await relax();
     scan3Resolve(P);   // 紙の赤字原稿＋旧版: 同じ成果物のページの赤字と変化を、ページ全体でまとめて突き合わせる
     if (s3.length) {
+      warningIndices.red = warn.length;
       warn.push(`紙の赤字原稿（${spans(s3.map(x => x.p))}ページ目）は旧版を刷ったものとして、変化を旧版と成果物のPDFどうしで求め、赤字の近くかどうかで分けました（取り出した赤字 ${s3.reduce((t, x) => t + x.n, 0)}か所）`);
       const still = P.filter(d => d.kind === 'scan3').reduce((t, d) => t + d.groups.filter(g => !g.changed).length, 0);
+      if (still) warningIndices.still = warn.length;
       if (still) warn.push(`近くが旧版から変わっていない赤字が ${still}か所あります（「指示・書き込みの確認」の中）。直す指示なら直っていません。見本・参考として書いた赤字なら問題ありません`);
     }
     // 成果物の全ページの文字データ(商品ごとの照合・成果物だけで見るチェックに使う)
@@ -3801,6 +3824,7 @@
     //   文字データのない文字(図形の文字・ロゴ)の所: 文字としては確かめていない所・旧版から見た目が変わった所
     G.at('shape', '文字データのない文字の所を調べています'); await PC.tick();
     const SH = await shapeSpots(P, newDoc, JP, OLD ? { ...OLD, doc: opts.oldDoc } : null, f => G.at('shape', '文字データのない文字の所を調べています', f));
+    if (SH.total) warningIndices.unread = warn.length;
     if (SH.total) warn.push(`文字が図形になっていて文字データのない所が ${SH.total}か所あり、文字としては確かめていません（一覧の「文字として確かめていない所」。見た目で比べたページは除く）`);
     await relax();
     //   旧版から見た目が変わった所(写真・図版・色・線など。文字の変化・字の移動で説明できない描画の違い)
@@ -3844,22 +3868,69 @@
     const pname = q => { const n = PC.pageOf(newDoc.parts, q); return n ? `${newDoc.parts.length > 1 ? n.name + ' ' : ''}${n.page}ページ` : `${q + 1}ページ`; };   // 成果物のページの名前(ファイルが複数なら名前も)
     const JF = PC.jcheck(JP, TK, pname).sort((a, b) => a.q - b.q);
     if (PC.tokenizerRelease) PC.tokenizerRelease();
-    const findingPage = async (q, box) => {
-      const ds = P.filter(d => d.q === q && d.kind !== 'none');
-      const cover = ds.find(d => d.crop && !PC.outside(d.crop, box)) || ds.find(d => !d.crop);
-      if (cover) return cover;
+    const viewPages = new Map();
+    for (const d of P) if (d.kind !== 'none') {
+      if (!viewPages.has(d.q)) viewPages.set(d.q, []);
+      viewPages.get(d.q).push(d);
+    }
+    const addNewOnlyPage = async (q, ds = []) => {
       const th = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
       const d = { kind: 'newonly', q, src: null, label: null, ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: null, right: th } };
       P.push(d);
+      viewPages.set(q, [...ds, d]);
       return d;
     };
+    const findingPage = async (q, box) => {
+      const ds = viewPages.get(q) || [];
+      const cover = ds.find(d => d.crop && !PC.outside(d.crop, box)) || ds.find(d => !d.crop);
+      if (cover) return cover;
+      return addNewOnlyPage(q, ds);
+    };
+    const jFindings = [];
+    const localBox = (d, b) => b.map((v, i) => (v - (d.crop ? d.crop[i % 2] : 0)) * PC.S);
     for (const x of JF) {
       const trim = PC.trimOf(JP[x.q].B);
       const cropped = P.find(d => d.q === x.q && fullTrimCrop(d, trim));
       if (cropped && trim && PC.outsideTrim(trim, x.box) && PC.outsideTrim(cropped.crop, x.box)) continue;
       const d = await findingPage(x.q, x.box);
-      const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
-      (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
+      const nbox = localBox(d, x.box), row = { ...x, nbox, more: [] };
+      (d.jf || (d.jf = [])).push(row);
+      if (x.groups) jFindings.push([d, row]);
+    }
+    // 位置一覧の行は、全ページの順番が決まるまで結果ページ自体を参照する。
+    for (const [d, x] of jFindings) {
+      let skippedFirst = false;
+      const groups = [];
+      for (const group of x.groups) {
+        const items = [];
+        for (const h of group.items) {
+          const target = await findingPage(h.q, h.box);
+          const box = localBox(target, h.box);
+          items.push({ target, box, show: h.show, ctx: h.ctx });
+          if (target !== d) continue;
+          if (!skippedFirst && box.every((v, i) => v === x.nbox[i])) skippedFirst = true;
+          else x.more.push(box);
+        }
+        groups.push({ ...group, items });
+      }
+      x.groups = groups;
+    }
+
+    // 原稿なしでは、指摘のない成果物ページも表示してタブ番号を通し番号に合わせる。
+    if (!npages) {
+      for (const { q } of JP) {
+        if (viewPages.has(q)) continue;
+        await addNewOnlyPage(q);
+        await relax();
+      }
+    }
+    // 原稿に基づくページは既存の相対順を保ち、成果物だけのページはその後に成果物順で並べる。
+    P.sort((a, b) => a.src != null ? (b.src != null ? 0 : -1) : (b.src != null ? 1 : a.q - b.q));
+    const pageIndex = new Map(P.map((d, i) => [d, i + 1]));
+    for (const [, x] of jFindings) {
+      for (const group of x.groups) {
+        group.items = group.items.map(({ target, box, show, ctx }) => placeAt(pageIndex.get(target), box, show, ctx));
+      }
     }
 
     if (window.__pcDebug) PC._last = P;   // 自動テストでの調査用
@@ -3913,7 +3984,7 @@
 
     // ---- 全体に関わる修正(全体指示・以下同様): 手で登録しなくても、赤字原稿から読み取る ----
     //  1) 注釈のコメント「全体…「A」→「B」」  2) 同じ変更が2か所以上(全体指示と推定)  3) 赤字どおり変わった語(以下同様の候補)
-    const rules = [], textCh = [];
+    const rules = [], textCh = [], rulePlaces = [];
     P.forEach((d, p) => d.ch.forEach(c => { if (c.kind === 'text' && c.tag !== 'layout' && c.before && !c.hw) textCh.push([p, c]); }));
     for (const d of P) for (const n of d.notes) {
       const m = PC.ruleMatch(n.text);
@@ -3938,7 +4009,10 @@
       // 推定できなかった字(□)があるときは、前後の字も含めて、□を1〜3字のどの字とも合うとみなして探す
       const wild = g.before.includes('□'), pat = L + g.before + R;
       if (wild && known(pat) < 3) continue;
-      rules.push({ frm: pat, to: L + g.after + R, core: [g.before, g.after], search: wild ? patternOf(pat) : g.before, how: `同じ変更が${g.xs.length}か所`, check: '未統一' });
+      const places = g.xs.map(([p, c]) => c.after && c.nbox
+        ? placeAt(p + 1, c.nbox, c.after, ctxOf(P[p].nc, c.nbox, c.after))
+        : placeAt(p + 1, c.obox, c.before, ctxOf(P[p].oc, c.obox, c.before), 'L'));
+      rules.push({ frm: pat, to: L + g.after + R, core: [g.before, g.after], search: wild ? patternOf(pat) : g.before, how: `同じ変更が${g.xs.length}か所`, rulePlace: rulePlaces.push(places) - 1, check: '未統一' });
     }
     P.forEach((d, p) => {
       for (const a of d.an) for (const c of a.hit) {
@@ -3960,7 +4034,7 @@
         const [b, a] = coreOf(c.before, c.after);
         if (a !== r.core[1] || !fits(b, r.core[0])) continue;
         if ([...r.to].length > [...r.core[1]].length && c.nbox && !around(P[p].nc, c.nbox, [...r.to].length + 3).includes(r.to)) continue;
-        c.status = 'C1'; c.why = r.how;
+        c.status = 'C1'; c.why = r.how; c.rulePlace = r.rulePlace;
       }
       // 修正後に「A」が残っている箇所は、直し忘れの候補
       //   「以下同様」「全体」と書いていない指示から推定した候補(guess)は、指示が確かでないので「直す必要がありそう」には入れず、
@@ -3972,10 +4046,16 @@
           const nb = union(d.nc.slice(i, e).map(c => c[1])).map(Math.trunc), key = q + ':' + nb.join(','), found = d.nc.slice(i, e).map(c => c[0]).join('');
           if (seen.has(key)) continue;
           seen.add(key);
-          if (guess) { if (g) { g.more.push(nb); continue; } g = { page: q + 1, frm: r.frm, to: r.to, nbox: nb, how: r.how, check: '変更なし（以下同様の指示なら直す所）', guess: true, more: [] }; leaks.push(g); continue; }
+          if (guess) {
+            const context = [d.nc.slice(Math.max(0, i - 8), i), d.nc.slice(e, e + 8)].map(cs => cs.map(c => c[0]).join(''));
+            const spot = placeAt(q + 1, nb, found, context);
+            if (g) { g.more.push(nb); g.spots.push(spot); continue; }
+            g = { page: q + 1, frm: r.frm, to: r.to, nbox: nb, how: r.how, check: '変更なし（以下同様の指示なら直す所）', guess: true, more: [], spots: [spot] };
+            leaks.push(g); continue;
+          }
           let check = r.check;
           if (r.after && r.src && (q < r.src[0] || (q === r.src[0] && r.src[1] && (nb[1] < r.src[1][1] || (nb[1] === r.src[1][1] && nb[0] < r.src[1][0]))))) check += '（指示より前なので対象外の可能性）';
-          leaks.push({ page: q + 1, frm: r.frm.includes('□') ? found : r.frm, to: r.to, nbox: nb, how: r.how, check });
+          leaks.push({ page: q + 1, frm: r.frm.includes('□') ? found : r.frm, to: r.to, nbox: nb, how: r.how, rulePlace: r.rulePlace, check });
         }
       });
     }
@@ -4023,13 +4103,16 @@
       for (const x of d.olds || []) {   // 旧版から変わった所(原稿のない部分): 指示にない変更
         const f = add(p + 1, x.variant ? 'V' : 'C2', x.nbox, x.text, x.variant ? '旧版から書き方だけ変わった所（全角・半角など）' : '旧版から変わった所（原稿のない部分）', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: x.kind, segs: x.segs, same: false, pnboxes: x.pnb || [x.nbox], old: x.old });
-        if (x.spots > 1) f.para = x.spots;   // 同じ段落の違いの所をまとめた件(所の数)
+        if (x.spots > 1) {
+          f.para = x.spots;
+          f.places = { paragraph: x.changes.map(y => textChangePlace(p + 1, y.nbox, y.segs)) };
+        }   // 同じ段落の違いの所をまとめた件(所の数)
         if (x.ocr) f.ocr = true;
       }
       if (d.unread) {   // 文字データのない文字(図形の文字・ロゴ)の所: 文字としては確かめていない所。ページごとに1件(大きい所から)
         const bs = d.unread.boxes.slice().sort((x, y) => (y[2] - y[0]) * (y[3] - y[1]) - (x[2] - x[0]) * (x[3] - x[1]));
         const f = add(p + 1, 'U', bs[0], '', '', '', '', bs[0]);
-        Object.assign(f, { onNew: true, newOnly: true, why: d.unread.why, spotN: bs.length, moreNboxes: bs.slice(1), pnboxes: [bs[0]] });
+        Object.assign(f, { onNew: true, newOnly: true, why: d.unread.why, spotN: bs.length, places: { spots: bs.map(b => placeAt(p + 1, b, '図形になっている文字')) }, moreNboxes: bs.slice(1), pnboxes: [bs[0]] });
       }
       for (const x of d.shapes || []) {   // 旧版から見た目が変わった所(文字データのない文字・ロゴ。文字では比べられない変化)
         const f = add(p + 1, 'C3', x.nbox, '', '旧版から見た目が変わった所（文字データのない文字・ロゴ）', '', '', x.nbox);
@@ -4038,6 +4121,10 @@
       for (const x of d.moves || []) {   // 旧版から移動した所(動かした範囲1か所1件。動き・移動元と、中身が同じか)
         const f = add(p + 1, 'C3', x.nbox, x.show, x.cross ? '旧版のほかのページから移ってきた所' : '旧版から移動した所', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'move', moveSame: x.same, pnboxes: x.pnb || [x.nbox], moreNboxes: x.more, old: x.old });
+        f.places = {
+          moved: x.more.length ? [x.nbox, ...x.more].map(b => placeAt(p + 1, b, '移動した所')) : [],
+          differences: x.differences?.map(y => placeAt(p + 1, y.box, y.show)),
+        };
         if (x.text) f.moveText = true;
       }
       for (const x of d.looks || []) {   // 旧版から見た目が変わった所(字の見た目、または写真・図版・色・線など。文字の変化で説明できない描画の違い)
@@ -4060,7 +4147,7 @@
       }
       for (const x of d.jf || []) {   // 成果物だけで見た問題
         const f = add(p + 1, 'J', x.nbox, x.show, '', '', '', x.nbox);
-        Object.assign(f, { onNew: true, newOnly: true, level: x.level, j: { kind: x.kind, sub: x.sub, want: x.want, msg: x.msg, ctx: x.ctx, count: x.count || 0 }, moreNboxes: x.more, pnboxes: [x.nbox] });
+        Object.assign(f, { onNew: true, newOnly: true, level: x.level, j: { kind: x.kind, sub: x.sub, want: x.want, msg: x.msg, ctx: x.ctx, count: x.count || 0, groups: x.groups }, moreNboxes: x.more, pnboxes: [x.nbox] });
       }
       const shownObjects = new Set();
       for (const c of [...d.ch, ...d.im]) for (const a0 of (c.anchors && c.anchors.length ? c.anchors : [c.anchor || null])) {
@@ -4105,6 +4192,7 @@
         }
         add(p + 1, st, c.obox, c.show + (c.look === 'color' ? '（色のみ）' : ''), a.how || c.why || '', a.note || '', chk, c.nbox || (d.kind === 'annot' ? c.obox : null));
         const f = F[F.length - 1];
+        if (c.rulePlace != null && f.how === c.why) f.rulePlace = c.rulePlace;
         // 指示どおりかを自動で判定できたもの(1字だけの指示は、変わった字がその字そのものでなければ、たまたまある字と見分けられないので人が確認)
         if ((st === 'A' || verified) && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
         if (a0) Object.defineProperty(f, 'anchorRef', { value: a0, enumerable: false });
@@ -4182,8 +4270,8 @@
     for (const e of leaks) {
       const d = P[e.page - 1], ob = backBox(d, e.nbox);
       add(e.page, 'D', ob || approx(d, e.nbox), `${e.frm}→${e.to}`, e.how, '', e.check, e.nbox);
-      Object.assign(F[F.length - 1], { frm: e.frm, to: e.to, onNew: !ob });
-      if (e.guess) Object.assign(F[F.length - 1], { guess: true, spotN: 1 + e.more.length, moreNboxes: e.more });   // 推定の候補: このページの同じ語の所(ほかの所は枠)
+      Object.assign(F[F.length - 1], { frm: e.frm, to: e.to, onNew: !ob, rulePlace: e.rulePlace });
+      if (e.guess) Object.assign(F[F.length - 1], { guess: true, spotN: 1 + e.more.length, moreNboxes: e.more, places: { spots: e.spots } });   // 推定の候補: このページの同じ語の所(ほかの所は枠)
     }
     for (const l of lookalike) { const [x, y] = l.show.split('→'); add(l.page, 'E', l.box, l.show, '', '', '', l.nbox); F[F.length - 1].segs = [['-', x], ['+', y]]; }
     // 見た目が似た別の字: 修正後の文字データだけで調べる(紙の赤字原稿でも分かるように)。すでに出ている箇所は除く
@@ -4249,6 +4337,11 @@
     if (PC.DEBUG_COLORONLY === true) for (const f of F) if (f.debugColorOnly) {
       console.log('DEBUG_COLORONLY ' + JSON.stringify({ id: f.id, page: f.page, ...f.debugColorOnly }));
     }
-    return { findings: F, pages, oldPages, rules: rules.filter(r => r.check === '未統一').map(r => ({ frm: shown(r), to: r.to, how: r.how })), warn };
+    const redPlaces = onlyStill => P.flatMap((d, p) => d.kind === 'scan3'
+      ? d.groups.filter(g => !onlyStill || !g.changed).map(g => placeAt(p + 1, g.box, g.under || '赤字', null, 'L')) : []);
+    if (warningIndices.red != null) warnPlaces[warningIndices.red] = redPlaces(false);
+    if (warningIndices.still != null) warnPlaces[warningIndices.still] = redPlaces(true);
+    if (warningIndices.unread != null) warnPlaces[warningIndices.unread] = F.filter(f => f.cat === 'U').flatMap(f => f.places.spots);
+    return { findings: F, pages, oldPages, warnPlaces, rulePlaces, rules: rules.filter(r => r.check === '未統一').map(r => ({ frm: shown(r), to: r.to, how: r.how })), warn };
   };
 })();

@@ -198,6 +198,13 @@ ins { background: #d9f3e2; color: #0b5d2b; text-decoration: none; font-weight: 7
 .mk { color: var(--bad); font-weight: 700; font-size: 13px }
 .gap { display: inline-block; width: 3px; height: 1.1em; background: var(--bad); vertical-align: -3px; margin: 0 3px; border-radius: 2px }
 .more { color: var(--sub); font-size: 12px }
+.place-toggle { appearance: none; border: 0; padding: 0 2px; background: transparent; color: inherit; font: inherit; text-decoration: underline dotted; text-underline-offset: .2em; white-space: nowrap; cursor: pointer }
+.place-toggle:focus-visible, .place-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.place-list:not([hidden]) { display: block; max-height: min(15rem, 28vh); overflow: auto; overscroll-behavior: contain; margin: 4px 0; border: 1px solid var(--line); border-radius: 6px; background: #fff }
+.place-row { display: block; width: 100%; padding: 6px 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer }
+.place-row + .place-row { border-top: 1px solid var(--line2) }
+.place-row:hover, .place-row:focus-visible { background: #eef1f6 }
+.place-page { margin-right: .6em; font-weight: 700 }
 .what { margin-top: 8px; font-size: 15px }
 /* 同じ所をまとめた項目: 中の変化ごとに、種類の札を付けて並べる */
 .parts { margin-top: 6px; display: grid; gap: 6px }
@@ -269,6 +276,8 @@ mark { background: #fde2e2; color: #a3151b; font-weight: 700; padding: 0 2px; bo
   .ppage.land { page: land }
   header, #setup, .toolbar, .viewer, .judge input:placeholder-shown, .judge button:not(.on), .sumtip { display: none !important }
   .item .todo { display: inline !important }
+  .place-list { display: none !important }
+  .place-toggle { padding: 0; text-decoration: none }
   body { background: #fff } main { padding: 0 } .work { display: block } .item { break-inside: avoid; box-shadow: none; margin-bottom: 4mm }
   .card { box-shadow: none } .summary { grid-template-columns: 1fr 1fr } .fnote { display: none !important }
   .crops canvas { max-height: 38mm; object-fit: contain } .item, .card { border-color: #bbb } .item.sel { outline: none; background: #fff } .item .selmark { display: none !important }

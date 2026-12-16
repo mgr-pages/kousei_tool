@@ -198,6 +198,13 @@ ins { background: #d9f3e2; color: #0b5d2b; text-decoration: none; font-weight: 7
 .mk { color: var(--bad); font-weight: 700; font-size: 13px }
 .gap { display: inline-block; width: 3px; height: 1.1em; background: var(--bad); vertical-align: -3px; margin: 0 3px; border-radius: 2px }
 .more { color: var(--sub); font-size: 12px }
+.place-toggle { appearance: none; border: 0; padding: 0 2px; background: transparent; color: inherit; font: inherit; text-decoration: underline dotted; text-underline-offset: .2em; white-space: nowrap; cursor: pointer }
+.place-toggle:focus-visible, .place-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.place-list:not([hidden]) { display: block; max-height: min(15rem, 28vh); overflow: auto; overscroll-behavior: contain; margin: 4px 0; border: 1px solid var(--line); border-radius: 6px; background: #fff }
+.place-row { display: block; width: 100%; padding: 6px 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer }
+.place-row + .place-row { border-top: 1px solid var(--line2) }
+.place-row:hover, .place-row:focus-visible { background: #eef1f6 }
+.place-page { margin-right: .6em; font-weight: 700 }
 .what { margin-top: 8px; font-size: 15px }
 /* 同じ所をまとめた項目: 中の変化ごとに、種類の札を付けて並べる */
 .parts { margin-top: 6px; display: grid; gap: 6px }
@@ -269,6 +276,8 @@ mark { background: #fde2e2; color: #a3151b; font-weight: 700; padding: 0 2px; bo
   .ppage.land { page: land }
   header, #setup, .toolbar, .viewer, .judge input:placeholder-shown, .judge button:not(.on), .sumtip { display: none !important }
   .item .todo { display: inline !important }
+  .place-list { display: none !important }
+  .place-toggle { padding: 0; text-decoration: none }
   body { background: #fff } main { padding: 0 } .work { display: block } .item { break-inside: avoid; box-shadow: none; margin-bottom: 4mm }
   .card { box-shadow: none } .summary { grid-template-columns: 1fr 1fr } .fnote { display: none !important }
   .crops canvas { max-height: 38mm; object-fit: contain } .item, .card { border-color: #bbb } .item.sel { outline: none; background: #fff } .item .selmark { display: none !important }
@@ -4611,6 +4620,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return { s, at, ls };
   }
   const boxOf = (B, at, i, n) => PC.union(at.slice(i, i + n).filter(j => j >= 0).map(j => B.chars[j].box));
+  // 説明文の件数と、その書き方の位置を一緒に組み立てる。
+  function grouped(prefix, entries, suffix = '') {
+    let msg = prefix;
+    const groups = entries.map(({ w, xs, before = `「${w}」`, after = '' }, i) => {
+      msg += (i ? '・' : '') + before;
+      const offset = msg.length;
+      msg += `${xs.length}か所${after}`;
+      return { w, xs, offset };
+    });
+    return { msg: msg + suffix, groups };
+  }
   const ctxOf = (s, i, n) => [s.slice(Math.max(0, i - 8), i).replace(/^.*\u0000/, ''), s.slice(i + n, i + n + 8).replace(/\u0000.*$/, '')];
   // 1字ずつ NFKC にする(全角の数字・かっこを半角にそろえる。字の数が変わる字はそのまま: 文字列の位置がずれないように)
   const nfkc = s => [...s].map(c => { const k = c.normalize('NFKC'); return k.length === 1 && c.length === 1 ? k : c; }).join('');
@@ -5005,7 +5025,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const top = xs[xs.length - 1], x0 = xs[0].xs[0], same = top.xs.find(y => y.cf === x0.cf);
       const iji = IJI.get(key.split('|')[0]), kana = use.find(w => !han(w)), amb = iji && kana && use.some(w => han(w));
       const note = amb ? `（かなの「${kana}」は、意味によって漢字（${iji.join('・')}）を使い分ける語です。同じ語か確かめてください）` : '';
-      out.push({ multi: xs.flatMap(x => x.xs), kind: 'yure', level: 'check', want: amb ? '' : same ? same.w : conjAs(xs[0].w, x0.w, top.w), msg: `書き方が混ざっています：${xs.slice().reverse().map(x => `「${x.w}」${x.xs.length}か所`).join('・')}${note}` });
+      out.push({ first: xs[0].xs[0], kind: 'yure', level: 'check', want: amb ? '' : same ? same.w : conjAs(xs[0].w, x0.w, top.w), ...grouped('書き方が混ざっています：', xs.slice().reverse(), note) });
     }
     return out;
   }
@@ -5026,22 +5046,25 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const byN = new Map(); for (const w of kata.keys()) { const k = KANA_N(w); if (!byN.has(k)) byN.set(k, []); byN.get(k).push(w); }
     for (const ws of byN.values()) if (ws.length >= 2) {
       const xs = ws.map(w => ({ w, xs: kata.get(w) })).sort((a, b) => a.xs.length - b.xs.length);
-      out.push({ multi: xs.flatMap(x => x.xs), kind: 'yure', level: 'check', want: xs[xs.length - 1].w, msg: `書き方が混ざっています：${xs.slice().reverse().map(x => `「${x.w}」${x.xs.length}か所`).join('・')}` });
+      out.push({ first: xs[0].xs[0], kind: 'yure', level: 'check', want: xs[xs.length - 1].w, ...grouped('書き方が混ざっています：', xs.slice().reverse()) });
     }
     for (const [w, xs] of kata) {
       if (xs.length > 1 || w.length < 5) continue;
       const best = [...kata].filter(([v, ys]) => ys.length >= 2 && v !== w && Math.abs(v.length - w.length) <= 1 && v.replace(/ー/g, '') !== w.replace(/ー/g, '') && KANA_N(v) !== KANA_N(w) && lev(w, v) === 1).sort((a, b) => b[1].length - a[1].length)[0];
-      if (best) out.push({ multi: [...xs, ...best[1]], kind: 'typo', level: 'check', want: best[0], msg: `1字だけ違うカタカナ語があります：「${w}」1か所・「${best[0]}」${best[1].length}か所（誤字でないか確認）` });
+      if (best) out.push({ kind: 'typo', level: 'check', want: best[0], ...grouped('1字だけ違うカタカナ語があります：', [{ w, xs }, { w: best[0], xs: best[1] }], '（誤字でないか確認）') });
     }
     // 金額の桁区切りのあるなし(「¥15,600」と「¥4820」。4桁以上の金額だけ)
     const yen = find(/[¥￥]\s*[\d０-９][\d０-９,，]*[\d０-９]|[\d０-９][\d０-９,，]*[\d０-９]\s*円/g).filter(h => h.w.replace(/[^\d０-９]/g, '').length >= 4);
-    const [ya, yb] = minor(yen.filter(h => /[,，]/.test(h.w)), yen.filter(h => !/[,，]/.test(h.w)));
-    if (ya.length && yb.length) out.push({ multi: [...ya, ...yb], kind: 'yure', level: 'check', want: '', msg: `金額の桁区切りの「,」のあるなしが混ざっています：あり${yen.filter(h => /[,，]/.test(h.w)).length}か所・なし${yen.filter(h => !/[,，]/.test(h.w)).length}か所` });
+    const comma = yen.filter(h => /[,，]/.test(h.w)), plain = yen.filter(h => !/[,，]/.test(h.w));
+    const [ya, yb] = minor(comma, plain);
+    if (ya.length && yb.length) out.push({ first: ya[0], kind: 'yure', level: 'check', want: '', ...grouped('金額の桁区切りの「,」のあるなしが混ざっています：', [
+      { w: '桁区切りあり', xs: comma, before: 'あり' }, { w: '桁区切りなし', xs: plain, before: 'なし' },
+    ]) });
     // 句読点(「、。」と「，．」。日本語の文の中のものだけ)
     const ten = find(/(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[，．]/gu), maru = find(/[、。]/g);
     const [pa, pb] = minor(ten, maru);
     const PUNCT = { '，': '、', '．': '。', '、': '，', '。': '．' };
-    if (pa.length && pb.length) out.push({ multi: [...pa, ...pb], kind: 'yure', level: 'check', want: PUNCT[pa[0].w] || '', msg: `句読点の書き方が混ざっています：「、。」${maru.length}か所・「，．」${ten.length}か所` });
+    if (pa.length && pb.length) out.push({ first: pa[0], kind: 'yure', level: 'check', want: PUNCT[pa[0].w] || '', ...grouped('句読点の書き方が混ざっています：', [{ w: '、。', xs: maru }, { w: '，．', xs: ten }]) });
     return out;
   }
 
@@ -5062,14 +5085,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const xs = found.map(x => ({ ...x, xs: x.xs.filter(h => !found.some(y => y.w.length > x.w.length && y.w.includes(x.w) && y.xs.some(z => z.pg === h.pg && z.i <= h.i && h.i < z.i + z.n))) })).filter(x => x.xs.length);
       if (xs.length < 2) continue;
       const minor = xs.slice().sort((a, b) => a.xs.length - b.xs.length);
-      out.push({ multi: minor.flatMap(x => x.xs), kind: 'yure', level: 'check', want: minor[minor.length - 1].w, msg: `書き方が混ざっています：${xs.map(x => `「${x.w}」${x.xs.length}か所`).join('・')}` });
+      out.push({ first: minor[0].xs[0], kind: 'yure', level: 'check', want: minor[minor.length - 1].w, ...grouped('書き方が混ざっています：', xs) });
     }
     // カタカナ語の長音のあるなし(「サーバ」と「サーバー」)
     const kata = new Map();
     pages.forEach(pg => { for (const m of pg.s.matchAll(/\p{Script=Katakana}[\p{Script=Katakana}ー]{2,}/gu)) { const k = m[0]; if (!kata.has(k)) kata.set(k, []); kata.get(k).push({ pg, i: m.index, n: k.length }); } });
     for (const [k, xs] of kata) if (k.endsWith('ー') && kata.has(k.slice(0, -1)) && !/ー{2}/.test(k)) {
       const ys = kata.get(k.slice(0, -1)).filter(h => h.pg.s[h.i + h.n] !== 'ー');
-      if (ys.length) out.push({ multi: [...ys, ...xs], kind: 'yure', level: 'check', want: k, msg: `書き方が混ざっています：「${k.slice(0, -1)}」${ys.length}か所・「${k}」${xs.length}か所` });
+      if (ys.length) out.push({ kind: 'yure', level: 'check', want: k, ...grouped('書き方が混ざっています：', [{ w: k.slice(0, -1), xs: ys }, { w: k, xs }]) });
     }
     // 全角と半角の数字・英字(同じ書き方の語が、全角と半角で混ざっているもの)
     const words = new Map();
@@ -5082,7 +5105,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const v = words.get(k); if (!v.has(m[0])) v.set(m[0], []); v.get(m[0]).push({ pg, i: m.index, n: m[0].length });
       }
     });
-    for (const [k, v] of words) if (v.size >= 2) out.push({ multi: [...v].sort((a, b) => (a[0] === k) - (b[0] === k)).flatMap(x => x[1]), kind: 'yure', level: 'check', want: k, msg: `全角と半角が混ざっています：${[...v].map(([w, xs]) => `「${w}」${xs.length}か所`).join('・')}` });
+    for (const [k, v] of words) if (v.size >= 2) out.push({ first: [...v].find(([w]) => w !== k)[1][0], kind: 'yure', level: 'check', want: k, ...grouped('全角と半角が混ざっています：', [...v].map(([w, xs]) => ({ w, xs }))) });
     return out;
   }
 
@@ -5171,7 +5194,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const vs = [...byV].sort((a, b) => a[1].length - b[1].length), top = vs[vs.length - 1], tie = vs.length > 1 && vs[vs.length - 2][1].length === top[1].length;
       //   別のページにもあるときは、価格ごとにページを添える(項目の枠は、代表の所のページの分だけ示すため)
       const many = new Set(xs.map(x => x.pg.q)).size > 1, at = ys => (many ? `（${[...new Set(ys.map(y => y.pg.q))].map(q => (pname ? pname(q) : `${q + 1}ページ`)).join('・')}）` : '');
-      out.push({ multi: vs.flatMap(([, ys]) => ys), kind: 'price', level: 'check', want: tie ? '' : fmtYen(top[0]), msg: `同じ品番「${code}」の${CLASS_NAME[cls] || (cls.startsWith('o:') ? cls.slice(2) : '')}価格が違います：${vs.slice().reverse().map(([v, ys]) => `「${fmtYen(v)}」${ys.length}か所${at(ys)}`).join('・')}（意図した違いでないか確認）` });
+      out.push({ first: vs[0][1][0], kind: 'price', level: 'check', want: tie ? '' : fmtYen(top[0]),
+        ...grouped(`同じ品番「${code}」の${CLASS_NAME[cls] || (cls.startsWith('o:') ? cls.slice(2) : '')}価格が違います：`,
+          vs.slice().reverse().map(([v, xs]) => ({ w: fmtYen(v), xs, after: at(xs) })), '（意図した違いでないか確認）') });
     }
     return out;
   }
@@ -5248,20 +5273,21 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return out;
   }
 
-  // pages: [{ q: 成果物のページ番号, B: 文字データ(PC.pageText) }] → 項目 [{ q, box(pt), boxes, kind, level, show, want, msg, ctx }]
+  // pages: [{ q: 成果物のページ番号, B: 文字データ(PC.pageText) }] → 項目 [{ q, box(pt), groups, kind, level, show, want, msg, ctx }]
   //   tk: 形態素解析(PC.tokenizer()。読めなかったときは null で、辞書を使うチェックを行わない)。pname: 成果物のページ番号 → 画面に出すページの名前(「2ページ」)
   PC.jcheck = (pages, tk, pname) => {
     const E = edges(pages), P = pages.map(({ q, B }, n) => ({ q, B, ...textOf(B, E.skip[n]) }));
     const M2 = tk ? morph(P, tk) : P.flatMap(pg => [...pg.s.matchAll(RANUKI)].map(m => ({ pg, i: m.index, n: m[0].length, kind: 'ranuki', level: 'check', want: m[0].replace(/れ(る|ます|ません|ない|た|て)$/, 'られ$1'), msg: 'ら抜き言葉の可能性があります（「〜られる」）' })));
     let raw = [...dates(P), ...P.flatMap(parens), ...P.flatMap(pg => rules(pg, tk)), ...M2, ...(tk && PC.jgram ? PC.jgram(P) : []), ...P.flatMap(numbers), ...yure(P), ...(tk ? yureDict(P, tk) : []), ...mixes(P), ...prices(P, pname), ...noteRefs(P)];
     // 同じ所の同じ種類の項目は1つにする(決まった言い方の一覧と辞書の両方で見つかったもの)
-    raw = raw.filter((r, k) => r.multi || !raw.some((o, j) => j < k && !o.multi && o.pg === r.pg && o.kind === r.kind && o.i < r.i + r.n && r.i < o.i + o.n));
+    raw = raw.filter((r, k) => r.groups || !raw.some((o, j) => j < k && !o.groups && o.pg === r.pg && o.kind === r.kind && o.i < r.i + r.n && r.i < o.i + o.n));
     const out = [...E.found, ...(PC.echeck ? PC.echeck(P, E.skip) : [])];   // 英語(echeck.js)
     for (const r of raw) {
-      if (r.multi) {   // 表記ゆれ: 少ないほうの書き方の最初の所を代表にし、すべての位置を添える
-        const x = r.multi[0], byQ = new Map();
-        for (const h of r.multi) { if (!byQ.has(h.pg.q)) byQ.set(h.pg.q, []); byQ.get(h.pg.q).push(boxOf(h.pg.B, h.pg.at, h.i, h.n)); }
-        out.push({ q: x.pg.q, box: boxOf(x.pg.B, x.pg.at, x.i, x.n), boxes: byQ, kind: r.kind, level: r.level, show: x.pg.s.substr(x.i, x.n), want: r.want, msg: r.msg, ctx: ctxOf(x.pg.s, x.i, x.n), count: r.multi.length });
+      if (r.groups) {
+        const place = ({ pg, i, n }) => ({ q: pg.q, box: boxOf(pg.B, pg.at, i, n), show: pg.s.substr(i, n), ctx: ctxOf(pg.s, i, n) });
+        const first = place(r.first || r.groups[0].xs[0]);
+        const groups = r.groups.map(({ w, xs, offset }) => ({ label: w, offset, count: xs.length, items: xs.map(place).filter(h => h.box) }));
+        out.push({ ...first, groups, kind: r.kind, level: r.level, want: r.want, msg: r.msg, count: groups.reduce((n, g) => n + g.count, 0) });
         continue;
       }
       const { pg, i, n } = r;
@@ -7642,6 +7668,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const nt = g.hits.filter(x => 'after' in x).length, nr = g.hits.length - nt;
       const f = add(p + 1, 'A', bx(g.box), g.under, '赤字（紙）', '', '', g.hits.length ? bx(PC.union(g.hits.map(x => loc(x.box)))) : bx(g.box));
       f.s3 = { nt, nr };
+      f.places = {
+        text: g.hits.filter(x => 'after' in x).map(x => placeAt(p + 1, bx(loc(x.box)), textOf(x))),
+        look: g.hits.filter(x => !('after' in x)).map(x => placeAt(p + 1, bx(loc(x.box)), '見た目の変化')),
+      };
     }
     for (const t of d.ptexts) {
       const f = add(p + 1, t.near ? 'A' : 'C2', bx(t.box), textOf(t), t.near ? '赤字の近くの文字の変化' : '赤字のない所の文字の変化', '', '', bx(t.box));
@@ -7689,6 +7719,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (i0 < 0) return null;
     return [cs.slice(Math.max(0, i0 - n), i0).map(c => c[0]).join(''), cs.slice(i1 + 1, i1 + 1 + n).map(c => c[0]).join('')];
   }
+  // 一覧から開く位置。box は結果ページの表示用の画素で持つ。
+  function placeAt(page, box, show = '', ctx = null, side = 'R') {
+    return { page, box, show, ctx, side };
+  }
+  function textChangePlace(page, box, segs, side) {
+    const show = ['-', '+'].map(t => segs.filter(g => g[0] === t).map(g => g[1]).join('')).join('→');
+    const ctx = [segs[0], segs[segs.length - 1]].map(g => g?.[0] === '=' ? g[1] : '');
+    return placeAt(page, box, show, ctx, side);
+  }
+
   // どの箇所にも共通する前後の文字(同じ変更が何か所にもあるとき、語の形にそろえる)
   function commonCtx(cx) {
     if (!cx.length || cx.some(c => !c)) return ['', ''];
@@ -8532,7 +8572,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           const its = g.sort((p, q) => p.a - q.a).map(sp => sp.item), olds = its.map(x => x.old).filter(Boolean), p0 = olds.length ? olds[0].p : null;
           items.push({
             kind: segs.some(x => x[0] === '+') ? 'add' : 'del', variant: its.every(x => x.variant), text: its.map(x => x.text).join('…'),
-            segs, nbox: PC.union(its.map(x => x.nbox)), pnb: its.map(x => x.nbox), spots: g.length,
+            segs, nbox: PC.union(its.map(x => x.nbox)), pnb: its.map(x => x.nbox), spots: g.length, changes: its,
             old: olds.length ? { p: p0, box: PC.union(olds.filter(x => x.p === p0).map(x => x.box)), T: olds[0].T } : null, ocr: its.some(x => x.ocr),
           });
         }
@@ -8547,7 +8587,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         const o0 = d.crop ? [d.crop[0], d.crop[1]] : [0, 0];
         const rel = b => [(b[0] - o0[0]) * k, (b[1] - o0[1]) * k, (b[2] - o0[0]) * k, (b[3] - o0[1]) * k];
-        (d.olds || (d.olds = [])).push({ ...x, nbox: rel(x.nbox), pnb: x.pnb ? x.pnb.map(rel) : null, old: x.old && { p: x.old.p, box: x.old.box, M: pxM(x.old.T, o0) } });
+        (d.olds || (d.olds = [])).push({ ...x, nbox: rel(x.nbox), pnb: x.pnb ? x.pnb.map(rel) : null, changes: x.changes?.map(y => ({ ...y, nbox: rel(y.nbox) })), old: x.old && { p: x.old.p, box: x.old.box, M: pxM(x.old.T, o0) } });
       }
     }
   }
@@ -9441,7 +9481,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           const O = m.p === mp.p ? OI : spare.get(m.p).img, M = [1, 0, m.t[0] - o0[0] * k, m.t[1] - o0[1] * k, 1];
           const inBox = (b, mg = 8) => { const [x, y] = PC.center(b); return [m.box, ...m.more].some(r => x >= r[0] - mg && x <= r[2] + mg && y >= r[1] - mg && y <= r[3] + mg); };
           const sameAt = b => { const bb = [b[0] - 2, b[1] - 2, b[2] + 2, b[3] + 2]; return shiftDiff(NW, O, m.t[0], m.t[1], bb, 1).cnt <= Math.max(3, 0.005 * (bb[2] - bb[0]) * (bb[3] - bb[1])); };
-          let absorbed = 0, textIn = 0;
+          let absorbed = 0;
+          const textIn = [];
           for (const e of ds) {
             if (!e.olds) continue;
             const e0 = e.crop ? [e.crop[0], e.crop[1]] : [0, 0];
@@ -9450,11 +9491,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
                 if (!x.old || x.old.p !== m.p || !x.old.box) return true;
                 const at = [x.old.box[0] + m.t[0], x.old.box[1] + m.t[1], x.old.box[2] + m.t[0], x.old.box[3] + m.t[1]];   // 動かしたあとの所
                 if (inBox(at) && sameAt(at)) { absorbed++; return false; }
-                if (inBox(at, 0)) textIn++;   // 動かした範囲の中で消えた字(中身の違い)
+                if (inBox(at, 0)) textIn.push({ box: at, show: x.text });   // 動かした範囲の中で消えた字(中身の違い)
               } else {
                 const nb = [x.nbox[0] + e0[0] * k, x.nbox[1] + e0[1] * k, x.nbox[2] + e0[0] * k, x.nbox[3] + e0[1] * k];
                 if (inBox(nb) && sameAt(nb)) { absorbed++; return false; }
-                if (inBox(nb, 0)) textIn++;
+                if (inBox(nb, 0)) textIn.push({ box: nb, show: x.text });
               }
               return true;
             });
@@ -9463,10 +9504,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           const dir = dirOf(v);
           const vm = { p: m.p, t: v, boxes: [m.box, ...m.more].map(b => b.map(x => x / k)), o0 };
           if (!cross) vmoves.push(vm);
-          const diffN = m.rest.length + textIn;
+          const diffN = m.rest.length + textIn.length;
           const show = (cross ? `${oldName(m.p)}から移ってきた所` : `${dir || 'わずかに'}移動`) + `（${m.more.length ? `${1 + m.more.length}か所。` : ''}${diffN ? `中身に違い ${diffN}か所：別の項目` : '中身は同じ'}）`;
           if (cross) OLD.movedFrom.add(m.p);
-          (d.moves || (d.moves = [])).push(vm.item = { nbox: rel(m.box, o0), more: m.more.map(b => rel(b, o0)), show, same: !diffN, cross, n: m.n, absorbed, old: { p: m.p, box: [m.box[0] - m.t[0], m.box[1] - m.t[1], m.box[2] - m.t[0], m.box[3] - m.t[1]], M } });
+          (d.moves || (d.moves = [])).push(vm.item = { nbox: rel(m.box, o0), more: m.more.map(b => rel(b, o0)), show, differences: [...m.rest.map(box => ({ box, show: '見た目の変化' })), ...textIn].map(x => ({ ...x, box: rel(x.box, o0) })), same: !diffN, cross, n: m.n, absorbed, old: { p: m.p, box: [m.box[0] - m.t[0], m.box[1] - m.t[1], m.box[2] - m.t[0], m.box[3] - m.t[1]], M } });
           if (m.repl.length) {   // 旧版の中身が、移ってきた中身に置き換わった所(この動きで1件。旧版の切り抜きは、その所の旧版の中身)
             const r = m.repl[0], rPt = r.map(v => v / k);
             (d.looks || (d.looks = [])).push({ nbox: rel(r, o0), more: m.repl.slice(1).map(b => rel(b, o0)), text: null, replaced: cross ? oldName(m.p) : '旧版の同じページ', old: { p: mp.p, box: PC.mapBox(PC.invT(mp.Tr), rPt).map(v => v * k), M: pxM(mp.Tr, o0) } });
@@ -10047,6 +10088,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (x.ocr || rest.some(y => y.ocr)) f.ocr = true;
         if (x.vsOld && !rest.length) f.vsOld = x.vsOld;
         if (x.goneN) Object.assign(f, { goneN: x.goneN, refs: x.refs, moreBoxes: x.moreBoxes, moreNboxes: [] });
+        if (rest.length) {
+          f.places = { repeated: [x, ...rest].map(y => {
+            const box = y.pnboxes.length ? PC.union(y.pnboxes) : PC.union(y.pboxes) || y.nbox;
+            return textChangePlace(p + 1, box, y.segs, y.pnboxes.length || !y.pboxes.length ? 'R' : 'L');
+          }) };
+        }
         if (rest.length) Object.assign(f, { more: rest.length + 1, moreBoxes: rest.flatMap(y => y.pboxes.length ? y.pboxes : [y.box]), moreNboxes: rest.flatMap(y => y.pnboxes.length ? y.pnboxes : [y.nbox]), refs: [x, ...rest].map(y => y.ref).filter(Boolean) });
       }
     }
@@ -10133,7 +10180,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (g.fs.length < 2) continue;
         const base = g.fs.slice().sort((a, b) => rk(a) - rk(b) || pos(a, b))[0];
         //   中の項目: 表示に使うものだけを写す(位置の順)。成果物だけで見るチェックは、その中身(j)・重さ(level)も
-        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, sorts: f.sorts, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
+        base.parts = g.fs.slice().sort(pos).map(f => ({ cat: f.cat, fromOld: f.fromOld, show: f.show, how: f.how, segs: f.segs, same: f.same, para: f.para, ocr: f.ocr, fill: f.fill, fills: f.fills, sorts: f.sorts, lookText: f.lookText, inMove: f.inMove, replaced: f.replaced, moveSame: f.moveSame, moveText: f.moveText, places: f.places, shape: f.shape, nbox: f.nbox, ...(f.cat === 'J' ? { j: f.j, level: f.level } : {}) }));
         const seen = new Set();
         base.pnboxes = g.bs.filter(b => { const k = b.map(Math.round).join(','); if (seen.has(k)) return false; seen.add(k); return true; });
         base.moreNboxes = []; base.nbox = PC.union(g.bs).map(Math.trunc); base.box = base.nbox.slice();
@@ -10221,7 +10268,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       return v;
     };
     //   紙の赤字原稿と旧版があるとき: 旧版の各ページが成果物のどのページに当たるか(赤字原稿が旧版を刷ったものなら、変化は旧版と成果物のPDFどうしで求める)
-    let OLDP = null; const s3 = [];
+    let OLDP = null; const s3 = [], warningIndices = {}, warnPlaces = {};
     if (opts.oldDoc && npages) {
       const osrc = { numPages: opts.oldDoc.numPages, page: p => ({ doc: opts.oldDoc, i: p }), label: () => null, image: async p => ({ img: await PC.renderPage(opts.oldDoc, p, 300, false), dpi: 300 }) };
       for (let p = 0; p < npages; p++) if (!src.page(p).virt && pairs[p].q >= 0 && pairs[p].same && (await src.kind(p)) !== 'annot') { OLDP = await PC.pairPages(osrc, newDoc, (s, f) => G.at('oldp', '旧版との対応：' + s, f), '旧版'); break; }
@@ -10327,8 +10374,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     await relax();
     scan3Resolve(P);   // 紙の赤字原稿＋旧版: 同じ成果物のページの赤字と変化を、ページ全体でまとめて突き合わせる
     if (s3.length) {
+      warningIndices.red = warn.length;
       warn.push(`紙の赤字原稿（${spans(s3.map(x => x.p))}ページ目）は旧版を刷ったものとして、変化を旧版と成果物のPDFどうしで求め、赤字の近くかどうかで分けました（取り出した赤字 ${s3.reduce((t, x) => t + x.n, 0)}か所）`);
       const still = P.filter(d => d.kind === 'scan3').reduce((t, d) => t + d.groups.filter(g => !g.changed).length, 0);
+      if (still) warningIndices.still = warn.length;
       if (still) warn.push(`近くが旧版から変わっていない赤字が ${still}か所あります（「指示・書き込みの確認」の中）。直す指示なら直っていません。見本・参考として書いた赤字なら問題ありません`);
     }
     // 成果物の全ページの文字データ(商品ごとの照合・成果物だけで見るチェックに使う)
@@ -10349,6 +10398,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   文字データのない文字(図形の文字・ロゴ)の所: 文字としては確かめていない所・旧版から見た目が変わった所
     G.at('shape', '文字データのない文字の所を調べています'); await PC.tick();
     const SH = await shapeSpots(P, newDoc, JP, OLD ? { ...OLD, doc: opts.oldDoc } : null, f => G.at('shape', '文字データのない文字の所を調べています', f));
+    if (SH.total) warningIndices.unread = warn.length;
     if (SH.total) warn.push(`文字が図形になっていて文字データのない所が ${SH.total}か所あり、文字としては確かめていません（一覧の「文字として確かめていない所」。見た目で比べたページは除く）`);
     await relax();
     //   旧版から見た目が変わった所(写真・図版・色・線など。文字の変化・字の移動で説明できない描画の違い)
@@ -10392,22 +10442,69 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const pname = q => { const n = PC.pageOf(newDoc.parts, q); return n ? `${newDoc.parts.length > 1 ? n.name + ' ' : ''}${n.page}ページ` : `${q + 1}ページ`; };   // 成果物のページの名前(ファイルが複数なら名前も)
     const JF = PC.jcheck(JP, TK, pname).sort((a, b) => a.q - b.q);
     if (PC.tokenizerRelease) PC.tokenizerRelease();
-    const findingPage = async (q, box) => {
-      const ds = P.filter(d => d.q === q && d.kind !== 'none');
-      const cover = ds.find(d => d.crop && !PC.outside(d.crop, box)) || ds.find(d => !d.crop);
-      if (cover) return cover;
+    const viewPages = new Map();
+    for (const d of P) if (d.kind !== 'none') {
+      if (!viewPages.has(d.q)) viewPages.set(d.q, []);
+      viewPages.get(d.q).push(d);
+    }
+    const addNewOnlyPage = async (q, ds = []) => {
       const th = NQ.has(q) ? NQ.get(q).thumb : await toThumb(await PC.renderPage(newDoc, q, PC.DPI, false));
       const d = { kind: 'newonly', q, src: null, label: null, ch: [], im: [], an: [], notes: [], restBoxes: [], ot: [], nt: [], pairs: [], oc: [], nc: [], extra: [], thumbs: { left: null, right: th } };
       P.push(d);
+      viewPages.set(q, [...ds, d]);
       return d;
     };
+    const findingPage = async (q, box) => {
+      const ds = viewPages.get(q) || [];
+      const cover = ds.find(d => d.crop && !PC.outside(d.crop, box)) || ds.find(d => !d.crop);
+      if (cover) return cover;
+      return addNewOnlyPage(q, ds);
+    };
+    const jFindings = [];
+    const localBox = (d, b) => b.map((v, i) => (v - (d.crop ? d.crop[i % 2] : 0)) * PC.S);
     for (const x of JF) {
       const trim = PC.trimOf(JP[x.q].B);
       const cropped = P.find(d => d.q === x.q && fullTrimCrop(d, trim));
       if (cropped && trim && PC.outsideTrim(trim, x.box) && PC.outsideTrim(cropped.crop, x.box)) continue;
       const d = await findingPage(x.q, x.box);
-      const o = d.crop ? [d.crop[0], d.crop[1]] : [0, 0], px = b => [(b[0] - o[0]) * PC.S, (b[1] - o[1]) * PC.S, (b[2] - o[0]) * PC.S, (b[3] - o[1]) * PC.S];
-      (d.jf || (d.jf = [])).push({ ...x, nbox: px(x.box), more: x.boxes ? (x.boxes.get(x.q) || []).slice(1).filter(b => !d.crop || (PC.center(b)[0] >= d.crop[0] && PC.center(b)[0] <= d.crop[2])).map(px) : [] });
+      const nbox = localBox(d, x.box), row = { ...x, nbox, more: [] };
+      (d.jf || (d.jf = [])).push(row);
+      if (x.groups) jFindings.push([d, row]);
+    }
+    // 位置一覧の行は、全ページの順番が決まるまで結果ページ自体を参照する。
+    for (const [d, x] of jFindings) {
+      let skippedFirst = false;
+      const groups = [];
+      for (const group of x.groups) {
+        const items = [];
+        for (const h of group.items) {
+          const target = await findingPage(h.q, h.box);
+          const box = localBox(target, h.box);
+          items.push({ target, box, show: h.show, ctx: h.ctx });
+          if (target !== d) continue;
+          if (!skippedFirst && box.every((v, i) => v === x.nbox[i])) skippedFirst = true;
+          else x.more.push(box);
+        }
+        groups.push({ ...group, items });
+      }
+      x.groups = groups;
+    }
+
+    // 原稿なしでは、指摘のない成果物ページも表示してタブ番号を通し番号に合わせる。
+    if (!npages) {
+      for (const { q } of JP) {
+        if (viewPages.has(q)) continue;
+        await addNewOnlyPage(q);
+        await relax();
+      }
+    }
+    // 原稿に基づくページは既存の相対順を保ち、成果物だけのページはその後に成果物順で並べる。
+    P.sort((a, b) => a.src != null ? (b.src != null ? 0 : -1) : (b.src != null ? 1 : a.q - b.q));
+    const pageIndex = new Map(P.map((d, i) => [d, i + 1]));
+    for (const [, x] of jFindings) {
+      for (const group of x.groups) {
+        group.items = group.items.map(({ target, box, show, ctx }) => placeAt(pageIndex.get(target), box, show, ctx));
+      }
     }
 
     if (window.__pcDebug) PC._last = P;   // 自動テストでの調査用
@@ -10461,7 +10558,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
 
     // ---- 全体に関わる修正(全体指示・以下同様): 手で登録しなくても、赤字原稿から読み取る ----
     //  1) 注釈のコメント「全体…「A」→「B」」  2) 同じ変更が2か所以上(全体指示と推定)  3) 赤字どおり変わった語(以下同様の候補)
-    const rules = [], textCh = [];
+    const rules = [], textCh = [], rulePlaces = [];
     P.forEach((d, p) => d.ch.forEach(c => { if (c.kind === 'text' && c.tag !== 'layout' && c.before && !c.hw) textCh.push([p, c]); }));
     for (const d of P) for (const n of d.notes) {
       const m = PC.ruleMatch(n.text);
@@ -10486,7 +10583,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       // 推定できなかった字(□)があるときは、前後の字も含めて、□を1〜3字のどの字とも合うとみなして探す
       const wild = g.before.includes('□'), pat = L + g.before + R;
       if (wild && known(pat) < 3) continue;
-      rules.push({ frm: pat, to: L + g.after + R, core: [g.before, g.after], search: wild ? patternOf(pat) : g.before, how: `同じ変更が${g.xs.length}か所`, check: '未統一' });
+      const places = g.xs.map(([p, c]) => c.after && c.nbox
+        ? placeAt(p + 1, c.nbox, c.after, ctxOf(P[p].nc, c.nbox, c.after))
+        : placeAt(p + 1, c.obox, c.before, ctxOf(P[p].oc, c.obox, c.before), 'L'));
+      rules.push({ frm: pat, to: L + g.after + R, core: [g.before, g.after], search: wild ? patternOf(pat) : g.before, how: `同じ変更が${g.xs.length}か所`, rulePlace: rulePlaces.push(places) - 1, check: '未統一' });
     }
     P.forEach((d, p) => {
       for (const a of d.an) for (const c of a.hit) {
@@ -10508,7 +10608,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const [b, a] = coreOf(c.before, c.after);
         if (a !== r.core[1] || !fits(b, r.core[0])) continue;
         if ([...r.to].length > [...r.core[1]].length && c.nbox && !around(P[p].nc, c.nbox, [...r.to].length + 3).includes(r.to)) continue;
-        c.status = 'C1'; c.why = r.how;
+        c.status = 'C1'; c.why = r.how; c.rulePlace = r.rulePlace;
       }
       // 修正後に「A」が残っている箇所は、直し忘れの候補
       //   「以下同様」「全体」と書いていない指示から推定した候補(guess)は、指示が確かでないので「直す必要がありそう」には入れず、
@@ -10520,10 +10620,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           const nb = union(d.nc.slice(i, e).map(c => c[1])).map(Math.trunc), key = q + ':' + nb.join(','), found = d.nc.slice(i, e).map(c => c[0]).join('');
           if (seen.has(key)) continue;
           seen.add(key);
-          if (guess) { if (g) { g.more.push(nb); continue; } g = { page: q + 1, frm: r.frm, to: r.to, nbox: nb, how: r.how, check: '変更なし（以下同様の指示なら直す所）', guess: true, more: [] }; leaks.push(g); continue; }
+          if (guess) {
+            const context = [d.nc.slice(Math.max(0, i - 8), i), d.nc.slice(e, e + 8)].map(cs => cs.map(c => c[0]).join(''));
+            const spot = placeAt(q + 1, nb, found, context);
+            if (g) { g.more.push(nb); g.spots.push(spot); continue; }
+            g = { page: q + 1, frm: r.frm, to: r.to, nbox: nb, how: r.how, check: '変更なし（以下同様の指示なら直す所）', guess: true, more: [], spots: [spot] };
+            leaks.push(g); continue;
+          }
           let check = r.check;
           if (r.after && r.src && (q < r.src[0] || (q === r.src[0] && r.src[1] && (nb[1] < r.src[1][1] || (nb[1] === r.src[1][1] && nb[0] < r.src[1][0]))))) check += '（指示より前なので対象外の可能性）';
-          leaks.push({ page: q + 1, frm: r.frm.includes('□') ? found : r.frm, to: r.to, nbox: nb, how: r.how, check });
+          leaks.push({ page: q + 1, frm: r.frm.includes('□') ? found : r.frm, to: r.to, nbox: nb, how: r.how, rulePlace: r.rulePlace, check });
         }
       });
     }
@@ -10571,13 +10677,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       for (const x of d.olds || []) {   // 旧版から変わった所(原稿のない部分): 指示にない変更
         const f = add(p + 1, x.variant ? 'V' : 'C2', x.nbox, x.text, x.variant ? '旧版から書き方だけ変わった所（全角・半角など）' : '旧版から変わった所（原稿のない部分）', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: x.kind, segs: x.segs, same: false, pnboxes: x.pnb || [x.nbox], old: x.old });
-        if (x.spots > 1) f.para = x.spots;   // 同じ段落の違いの所をまとめた件(所の数)
+        if (x.spots > 1) {
+          f.para = x.spots;
+          f.places = { paragraph: x.changes.map(y => textChangePlace(p + 1, y.nbox, y.segs)) };
+        }   // 同じ段落の違いの所をまとめた件(所の数)
         if (x.ocr) f.ocr = true;
       }
       if (d.unread) {   // 文字データのない文字(図形の文字・ロゴ)の所: 文字としては確かめていない所。ページごとに1件(大きい所から)
         const bs = d.unread.boxes.slice().sort((x, y) => (y[2] - y[0]) * (y[3] - y[1]) - (x[2] - x[0]) * (x[3] - x[1]));
         const f = add(p + 1, 'U', bs[0], '', '', '', '', bs[0]);
-        Object.assign(f, { onNew: true, newOnly: true, why: d.unread.why, spotN: bs.length, moreNboxes: bs.slice(1), pnboxes: [bs[0]] });
+        Object.assign(f, { onNew: true, newOnly: true, why: d.unread.why, spotN: bs.length, places: { spots: bs.map(b => placeAt(p + 1, b, '図形になっている文字')) }, moreNboxes: bs.slice(1), pnboxes: [bs[0]] });
       }
       for (const x of d.shapes || []) {   // 旧版から見た目が変わった所(文字データのない文字・ロゴ。文字では比べられない変化)
         const f = add(p + 1, 'C3', x.nbox, '', '旧版から見た目が変わった所（文字データのない文字・ロゴ）', '', '', x.nbox);
@@ -10586,6 +10695,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       for (const x of d.moves || []) {   // 旧版から移動した所(動かした範囲1か所1件。動き・移動元と、中身が同じか)
         const f = add(p + 1, 'C3', x.nbox, x.show, x.cross ? '旧版のほかのページから移ってきた所' : '旧版から移動した所', '', '', x.nbox);
         Object.assign(f, { onNew: true, newOnly: true, fromOld: 'move', moveSame: x.same, pnboxes: x.pnb || [x.nbox], moreNboxes: x.more, old: x.old });
+        f.places = {
+          moved: x.more.length ? [x.nbox, ...x.more].map(b => placeAt(p + 1, b, '移動した所')) : [],
+          differences: x.differences?.map(y => placeAt(p + 1, y.box, y.show)),
+        };
         if (x.text) f.moveText = true;
       }
       for (const x of d.looks || []) {   // 旧版から見た目が変わった所(字の見た目、または写真・図版・色・線など。文字の変化で説明できない描画の違い)
@@ -10608,7 +10721,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       }
       for (const x of d.jf || []) {   // 成果物だけで見た問題
         const f = add(p + 1, 'J', x.nbox, x.show, '', '', '', x.nbox);
-        Object.assign(f, { onNew: true, newOnly: true, level: x.level, j: { kind: x.kind, sub: x.sub, want: x.want, msg: x.msg, ctx: x.ctx, count: x.count || 0 }, moreNboxes: x.more, pnboxes: [x.nbox] });
+        Object.assign(f, { onNew: true, newOnly: true, level: x.level, j: { kind: x.kind, sub: x.sub, want: x.want, msg: x.msg, ctx: x.ctx, count: x.count || 0, groups: x.groups }, moreNboxes: x.more, pnboxes: [x.nbox] });
       }
       const shownObjects = new Set();
       for (const c of [...d.ch, ...d.im]) for (const a0 of (c.anchors && c.anchors.length ? c.anchors : [c.anchor || null])) {
@@ -10653,6 +10766,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         add(p + 1, st, c.obox, c.show + (c.look === 'color' ? '（色のみ）' : ''), a.how || c.why || '', a.note || '', chk, c.nbox || (d.kind === 'annot' ? c.obox : null));
         const f = F[F.length - 1];
+        if (c.rulePlace != null && f.how === c.why) f.rulePlace = c.rulePlace;
         // 指示どおりかを自動で判定できたもの(1字だけの指示は、変わった字がその字そのものでなければ、たまたまある字と見分けられないので人が確認)
         if ((st === 'A' || verified) && chk) { const v = autoOf(chk); if (v && !(v === 'ok' && !sure && wantUsed && [...wantUsed].length < 2 && (c.after || '').replace(/\s/g, '') !== wantUsed)) f.auto = v; }
         if (a0) Object.defineProperty(f, 'anchorRef', { value: a0, enumerable: false });
@@ -10730,8 +10844,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     for (const e of leaks) {
       const d = P[e.page - 1], ob = backBox(d, e.nbox);
       add(e.page, 'D', ob || approx(d, e.nbox), `${e.frm}→${e.to}`, e.how, '', e.check, e.nbox);
-      Object.assign(F[F.length - 1], { frm: e.frm, to: e.to, onNew: !ob });
-      if (e.guess) Object.assign(F[F.length - 1], { guess: true, spotN: 1 + e.more.length, moreNboxes: e.more });   // 推定の候補: このページの同じ語の所(ほかの所は枠)
+      Object.assign(F[F.length - 1], { frm: e.frm, to: e.to, onNew: !ob, rulePlace: e.rulePlace });
+      if (e.guess) Object.assign(F[F.length - 1], { guess: true, spotN: 1 + e.more.length, moreNboxes: e.more, places: { spots: e.spots } });   // 推定の候補: このページの同じ語の所(ほかの所は枠)
     }
     for (const l of lookalike) { const [x, y] = l.show.split('→'); add(l.page, 'E', l.box, l.show, '', '', '', l.nbox); F[F.length - 1].segs = [['-', x], ['+', y]]; }
     // 見た目が似た別の字: 修正後の文字データだけで調べる(紙の赤字原稿でも分かるように)。すでに出ている箇所は除く
@@ -10797,7 +10911,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (PC.DEBUG_COLORONLY === true) for (const f of F) if (f.debugColorOnly) {
       console.log('DEBUG_COLORONLY ' + JSON.stringify({ id: f.id, page: f.page, ...f.debugColorOnly }));
     }
-    return { findings: F, pages, oldPages, rules: rules.filter(r => r.check === '未統一').map(r => ({ frm: shown(r), to: r.to, how: r.how })), warn };
+    const redPlaces = onlyStill => P.flatMap((d, p) => d.kind === 'scan3'
+      ? d.groups.filter(g => !onlyStill || !g.changed).map(g => placeAt(p + 1, g.box, g.under || '赤字', null, 'L')) : []);
+    if (warningIndices.red != null) warnPlaces[warningIndices.red] = redPlaces(false);
+    if (warningIndices.still != null) warnPlaces[warningIndices.still] = redPlaces(true);
+    if (warningIndices.unread != null) warnPlaces[warningIndices.unread] = F.filter(f => f.cat === 'U').flatMap(f => f.places.spots);
+    return { findings: F, pages, oldPages, warnPlaces, rulePlaces, rules: rules.filter(r => r.check === '未統一').map(r => ({ frm: shown(r), to: r.to, how: r.how })), warn };
   };
 })();
 
@@ -11155,13 +11274,24 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return G;
   }
   //   maxg: 出す違いの所の数(それより多いと「ほか○か所」)。段落ごとにまとめた件は、すべて出す
-  function diffRows(segs, from = '原稿', maxg = MAXG) {
+  function diffRows(segs, from, maxg, f) {
     const G = groupsOf(PC.numberSegs(segs)), nx = G.filter(g => g.t === 'x').length, MAXG = maxg;
     let o = '', n = '', shown = 0;
     for (let i = 0; i < G.length; i++) {
       const g = G[i];
       if (g.t === '=') { const t = esc(i === 0 ? clipHead(g.s) : i === G.length - 1 || shown === MAXG ? clipTail(g.s) : clipMid(g.s)); o += t; n += t; continue; }
-      if (shown === MAXG) { const more = `<span class="more">…ほか${nx - MAXG}か所</span>`; o += more; n += more; break; }
+      if (shown === MAXG) {
+        const remaining = G.map((g, j) => ({ g, j })).filter(x => x.g.t === 'x').slice(MAXG);
+        const more = (bs, side) => {
+          const available = side === 'L' ? S.imgs[f.page - 1]?.Lurl : S.imgs[f.page - 1]?.Rurl;
+          const items = available && bs?.length === nx ? remaining.map(({ g, j }, k) => ({
+            page: f.page, side, box: bs[MAXG + k], show: side === 'L' ? g.del : g.ins,
+            ctx: [G[j - 1]?.s?.slice(-CUT), G[j + 1]?.s?.slice(0, CUT)],
+          })) : [];
+          return `<span class="more">…ほか${countHtml(`${nx - MAXG}か所`, items, side === 'L' ? from : '成果物')}</span>`;
+        };
+        o += more(f.pboxes, 'L'); n += more(f.pnboxes, 'R'); break;
+      }
       o += g.del ? `<del>${esc(longCut(g.del))}</del>` : '<span class="mk" title="ここに入った">∧</span>';
       n += g.ins ? `<ins>${esc(longCut(g.ins))}</ins>` : '<span class="gap" title="ここにあった字が消えた"></span>';
       shown++;
@@ -11170,9 +11300,57 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   }
   //   文字として確かめていない理由(項目の why)
   const UWHY = { src: '文字が図形になっていて文字データがないため、原稿とは文字で比べていません。目で確認', old: '文字が図形になっていて文字データがないため、成果物だけのチェックをしていません。旧版とはページの大きさ・位置がそろわず、見た目でも比べていません。目で確認', none: '文字が図形になっていて文字データがないため、成果物だけのチェック（表記・日付など）をしていません。目で確認' };
+  // 件数だけを普段は表示し、開いたときに行を作る。
+  const placeLists = { list: [], notes: [] };
+  function countHtml(text, items, label = '', scope = 'list') {
+    if (!items?.length) return esc(text);
+    const index = placeLists[scope].push(items) - 1, id = `places-${scope}-${index}`;
+    return `<button type="button" class="place-toggle" aria-expanded="false" aria-controls="${id}" aria-label="${esc(label ? label + ' ' + text : text)}" data-places="${index}">${esc(text)}</button><span class="place-list" id="${id}" hidden></span>`;
+  }
+  function countsHtml(text, groups) {
+    let end = 0, html = '';
+    for (const group of groups || []) {
+      const count = group.count + 'か所', start = group.offset;
+      if (start < end || !text.startsWith(count, start)) continue;
+      html += esc(text.slice(end, start)) + countHtml(count, group.items, group.label);
+      end = start + count.length;
+    }
+    return html + esc(text.slice(end));
+  }
+  for (const scope of ['list', 'notes']) $(scope).addEventListener('click', ev => {
+    const toggle = ev.target.closest('.place-toggle');
+    if (toggle) {
+      const panel = toggle.nextElementSibling, index = +toggle.dataset.places;
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden && !panel.hasChildNodes()) panel.innerHTML = placeLists[scope][index].map((h, i) => {
+        const [a, z] = h.ctx || [], page = (h.side === 'L' ? srcName(h.page) : newPlace(h.page)) || `${h.page}ページ目`;
+        return `<button type="button" class="place-row" data-places="${index}" data-place="${i}"><span class="place-page">${esc(page)}</span>${esc(a || '')}<mark>${esc(h.show || '該当箇所')}</mark>${esc(z || '')}</button>`;
+      }).join('');
+      return;
+    }
+    const row = ev.target.closest('.place-row');
+    if (row) {
+      const place = placeLists[scope][+row.dataset.places][+row.dataset.place], item = row.closest('.item');
+      if (S.flip) setFlip(false);
+      select(item ? +item.dataset.id : null, false, false, place);
+    }
+  });
+  function oneCountHtml(text, items, label, scope) {
+    const match = /\d+\s*か所/.exec(text);
+    if (!match) return esc(text);
+    const { index } = match, count = match[0];
+    return esc(text.slice(0, index)) + countHtml(count, items, label, scope) + esc(text.slice(index + count.length));
+  }
+  const rulePlacesOf = f => S.res.rulePlaces?.[f.rulePlace];
+  function todoHtml(f, todo) {
+    if (f.cat === 'J') return countsHtml(todo, f.j.groups);
+    const items = f.cat === 'D' ? null : rulePlacesOf(f) || f.places?.paragraph;
+    return oneCountHtml(todo, items);
+  }
   // 項目の中身: 何が違うか(どの種類でも、なるべく短く)
   function whatHtml(f) {
-    if (f.parts && f.parts.length > 1) return `<div class="parts">${partsOn(f).map(p => `<div class="part${p.cat === 'J' && p.level === 'need' ? ' need' : ''}"><span class="pk">${esc(partK(p))}</span>${p.cat === 'J' ? `<span class="pj">${esc((JT[p.j.kind] || '成果物の確認') + '：' + p.j.msg)}</span>` : ''}${whatHtml({ ...p, parts: null }) || `<div class="what">${esc(p.show || '')}</div>`}</div>`).join('')}</div>`;
+    if (f.parts && f.parts.length > 1) return `<div class="parts">${partsOn(f).map(p => `<div class="part${p.cat === 'J' && p.level === 'need' ? ' need' : ''}"><span class="pk">${esc(partK(p))}</span>${p.cat === 'J' ? `<span class="pj">${esc((JT[p.j.kind] || '成果物の確認') + '：') + countsHtml(p.j.msg, p.j.groups)}</span>` : ''}${p.para && p.places?.paragraph ? `<span class="pj"> 同じ段落の中の違い ${countHtml(`${p.para}か所`, p.places.paragraph)}</span>` : ''}${whatHtml({ ...p, page: f.page, parts: null }) || `<div class="what">${esc(p.show || '')}</div>`}</div>`).join('')}</div>`;
     const q = s => `「${esc(clipMid(s || ''))}」`;
     if (f.cat === 'J') { const [a, z] = f.j.ctx.map(esc); return `<div class="rows"><span class="lb">成果物</span><span class="tx">${a}<mark>${esc(f.show)}</mark>${z}</span>${f.j.want ? `<span class="lb">候補</span><span class="tx">${a}<ins>${esc(f.j.want)}</ins>${z}</span>` : ''}</div>`; }
     if (f.lint) { const [a, z] = f.lint.ctx.map(esc); return `<div class="rows"><span class="lb">成果物</span><span class="tx">${a}<mark>${esc(f.lint.c)}</mark>${z}</span><span class="lb">候補</span><span class="tx">${a}<ins>${esc(f.lint.want)}</ins>${z}</span></div>`; }
@@ -11181,24 +11359,29 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (f.s3.look) return '<div class="what">赤字のない所で、見た目（図版・色・大きさ・位置など）が旧版から変わっています。切り抜きで確認</div>';
       const at = f.show ? `赤字の箇所 ${q(f.show)}` : '赤字';
       if (f.s3.still) return `<div class="what">${at} → 近くは旧版から変わっていません。直す指示なら直っていません（見本・参考として書いた赤字なら問題ありません）${f.s3.far ? '。少し離れた所は変わっているので、赤字の指す先も確認' : ''}</div>`;
-      const n = [f.s3.nt ? `文字 ${+f.s3.nt}か所` : '', f.s3.nr ? `見た目 ${+f.s3.nr}か所` : ''].filter(Boolean).join('・');
+      const n = [f.s3.nt ? `文字 ${countHtml(`${+f.s3.nt}か所`, f.places?.text, '文字の変化')}` : '', f.s3.nr ? `見た目 ${countHtml(`${+f.s3.nr}か所`, f.places?.look, '見た目の変化')}` : ''].filter(Boolean).join('・');
       return `<div class="what">${at} → 近くが旧版から変わっています${n ? `（${n}）` : ''}。赤字どおりか、切り抜きで確認</div>`;
     }
-    if (f.segs && !f.same) return diffRows(f.segs, f.fromOld ? '旧版' : '原稿', f.para ? Infinity : MAXG);
+    if (f.segs && !f.same) return diffRows(f.segs, f.fromOld ? '旧版' : '原稿', f.para ? Infinity : MAXG, f);
     if (f.same) return `<div class="what">文字は同じで、${f.color ? '色' : '見た目（書体・太さ・位置・色など）'}だけが違います</div>`;
     if (f.cat === 'B' || f.cat === 'B2') return f.ins ? `<div class="what">${q(geta(f.ins[0]))}と${q(geta(f.ins[1]))}の間に入れる赤字 → 修正後も何も入っていません</div>` : `<div class="what">${f.show ? '赤字の箇所 ' + q(geta(f.show)) : 'この位置の赤字'} → 修正後も変わっていません</div>`;
     if (f.cat === 'D') {   // 指示(全体指示・以下同様)と、修正後の状態を分けて示す
-      const now = f.guess ? `<span class="tx">${q(f.frm)}のまま（このページに ${+f.spotN || 1}か所）</span>` : f.check === '未統一' || f.check.includes('漏れ') ? `<span class="tx ng">${q(f.frm)}のまま</span>` : f.check.startsWith('展開済み') ? `<span class="tx okc">${q(f.to)}に直っている</span>` : '<span class="tx">別の形に変わっている（切り抜きで確認）</span>';
-      return `<div class="rows"><span class="lb">${(f.how || '').startsWith('同じ変更') ? 'ほかの箇所' : '指示'}</span><span class="tx"><del>${esc(f.frm)}</del> → <ins>${esc(f.to || '')}</ins>${f.how ? `<span class="more">（${esc(f.how === '同じ語の他の箇所（以下同様の候補）' ? '別の箇所の赤字' : f.how)}）</span>` : ''}</span><span class="lb">ここ</span>${now}</div>`;
+      const now = f.guess ? `<span class="tx">${q(f.frm)}のまま（このページに ${countHtml(`${+f.spotN || 1}か所`, f.places?.spots, f.frm)}）</span>` : f.check === '未統一' || f.check.includes('漏れ') ? `<span class="tx ng">${q(f.frm)}のまま</span>` : f.check.startsWith('展開済み') ? `<span class="tx okc">${q(f.to)}に直っている</span>` : '<span class="tx">別の形に変わっている（切り抜きで確認）</span>';
+      return `<div class="rows"><span class="lb">${(f.how || '').startsWith('同じ変更') ? 'ほかの箇所' : '指示'}</span><span class="tx"><del>${esc(f.frm)}</del> → <ins>${esc(f.to || '')}</ins>${f.how ? `<span class="more">（${oneCountHtml(f.how === '同じ語の他の箇所（以下同様の候補）' ? '別の箇所の赤字' : f.how, rulePlacesOf(f))}）</span>` : ''}</span><span class="lb">ここ</span>${now}</div>`;
     }
     if (f.cat === 'M') return `<div class="what">${q(f.show)}</div>`;
     if (f.fromOld === 'annot') return `<div class="what">${esc(f.how)}${f.show ? `：「${esc(f.show.replace(/\s*\n\s*/g, ' ／ '))}」` : '（コメントなし）'}</div>`;   // 注釈の種類とコメントの文字(全文)
     if (f.cat === 'K') return '';   // 指示文は下の行に出す
     if (f.cat === 'W') return `<div class="what">${q(f.show)}</div>`;
     if (f.cat === 'I') return `<div class="what">成果物の文字：${esc(longCut(f.show))}</div>`;
-    if (f.cat === 'U') return `<div class="what">このページで、文字が図形になっている所 ${+f.spotN || 1}か所（ページの表示で枠を確認）</div>`;
+    if (f.cat === 'U') return `<div class="what">このページで、文字が図形になっている所 ${countHtml(`${+f.spotN || 1}か所`, f.places?.spots, '図形になっている文字')}（ページの表示で枠を確認）</div>`;
     if (f.shape) return '<div class="what">見た目が変わっています（文字データがないため、切り抜きで確認）</div>';
-    if (f.fromOld === 'move') return `<div class="what">${esc(f.show)}</div>`;
+    if (f.fromOld === 'move') {
+      const moved = f.places?.moved, differences = f.places?.differences, split = f.show.indexOf('中身に違い');
+      const text = split < 0 ? oneCountHtml(f.show, moved, '移動した所')
+        : oneCountHtml(f.show.slice(0, split), moved, '移動した所') + oneCountHtml(f.show.slice(split), differences, '中身の違い');
+      return `<div class="what">${text}</div>`;
+    }
     if (f.fromOld === 'look' && f.replaced) return `<div class="what">前の中身がなく、${esc(f.show)}になっています</div>`;
     if (f.fromOld === 'look' && f.inMove) return '<div class="what">動かした範囲の中で、見た目（写真・図・色・線など）が違います</div>';
     if (f.fromOld === 'look' && f.lookText) return `<div class="what">${q(f.show)}の見た目（色・太さ・書体など）が変わっています（字は同じ）</div>`;
@@ -11450,14 +11633,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const dropRes = () => { for (const u of urlsOf(S.res)) URL.revokeObjectURL(u); S.res = null; $('printPages').innerHTML = ''; };
   async function show(res) {
     if (S.res && S.res !== res) dropRes();
-    S.res = res; S.sel = null; S.page = 0; S.runMode = res.mode || 'marks';
+    S.res = res; S.sel = null; S.place = null; S.page = 0; S.runMode = res.mode || 'marks';
     S.only = null; S.zoom = 1; S.vc = { L: null, R: null }; S.warned = false;   // 新しい結果は、絞り込み・拡大なしで出す
     S.imgs = res.pages.map(p => ({ L: null, R: null, A: null, Lurl: p.left ? p.left.url : null, Rurl: p.right ? p.right.url : null, lw: p.left ? p.left.w : 0, lh: p.left ? p.left.h : 0, rw: p.right ? p.right.w : 0, rh: p.right ? p.right.h : 0, region: p.region }));
     S.cache = new Map();
     if (S.imgs.length) await ensure(0);   // 成果物だけのチェックで項目がないときは、表示するページがない
     $('results').classList.remove('hidden');
     $('tabs').innerHTML = res.pages.map((_, i) => `<button class="btn small ${i === 0 ? 'on' : ''}" data-p="${i}" title="${esc(pageLabel(i + 1))}">${i + 1}</button>`).join('');
-    $('tabs').querySelectorAll('button').forEach(b => b.onclick = () => { S.page = +b.dataset.p; S.vc = { L: null, R: null }; drawPage(); });
+    $('tabs').querySelectorAll('button').forEach(b => b.onclick = () => { S.page = +b.dataset.p; S.place = null; S.vc = { L: null, R: null }; drawPage(); });
     //   パタパタ表示: 重ねて比べる相手(同じレイアウトの旧版・原稿)のあるページ・項目がなければ、ボタンを出さない
     const canFlip = res.pages.some((_, i) => pageFlip(i)) || res.findings.some(f => itemFlip(f));
     $('flipBtn').hidden = !canFlip; if (!canFlip && S.flip) setFlip(false);
@@ -11472,10 +11655,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     //   ページ数: 結果のページ(原稿のページごと)。成果物だけのチェックで項目がないときは、チェックした成果物のページ数
     const nNew = (res.newParts || []).reduce((n, x) => n + x.pages, 0);
     $('sumNote').textContent = res.pages.length ? res.pages.length + 'ページ' : `成果物 ${nNew}ページ`;
-    const notes = [S.opened ? `保存した結果を開いています（${S.opened}）。照合し直してはいません` : '', ruleNote.replace(/^／/, ''), ...res.warn, optOff.size ? `詳細設定で外した項目に当たる${nOff}件は出していません` : '', res.markParts && res.markParts.length ? 'ページの対応：' + mapSummary() : ''].filter(Boolean);
+    placeLists.notes = [];
+    const notes = [S.opened ? `保存した結果を開いています（${S.opened}）。照合し直してはいません` : '', ruleNote.replace(/^／/, ''), ...res.warn.map((text, i) => ({ text, places: res.warnPlaces?.[i] })), optOff.size ? `詳細設定で外した項目に当たる${nOff}件は出していません` : '', res.markParts && res.markParts.length ? 'ページの対応：' + mapSummary() : ''].filter(Boolean).map(note => typeof note === 'string' ? { text: note } : note);
     //   比べていない・確かめていない所の知らせ(ページが当たらない・文字データがないなど)は、見逃しにつながるので目立たせる
-    const GAP = /比べていません|比べられませんでした|照合していません|見つかりませんでした|確かめていません|行っていません|うまく合いません/, gaps = notes.filter(t => GAP.test(t)).length;
-    $('notes').innerHTML = notes.map(t => `<li${GAP.test(t) ? ' class="nocmp"' : ''}>${esc(t)}</li>`).join('');
+    const GAP = /比べていません|比べられませんでした|照合していません|見つかりませんでした|確かめていません|行っていません|うまく合いません/, gaps = notes.filter(n => GAP.test(n.text)).length;
+    $('notes').innerHTML = notes.map(({ text, places }) => `<li${GAP.test(text) ? ' class="nocmp"' : ''}>${oneCountHtml(text, places, '', 'notes')}</li>`).join('');
     //   お知らせ: ふだんは畳んで件数だけ。項目が1件もないとき(なぜ0件かが分かるように)と、比べていない所の知らせがあるときは開いておく
     $('notesBox').hidden = !notes.length; $('notesSum').textContent = gaps ? `お知らせ ${notes.length}件（比べていない所があります）` : `お知らせ ${notes.length}件`;
     $('notesBox').classList.toggle('warn', gaps > 0);
@@ -11672,6 +11856,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   let observer = null;
   function renderList() {
     const F = S.res.findings.filter(visible).sort(cmp), list = $('list');
+    placeLists.list = [];
     if (observer) observer.disconnect();
     //   絞り込み中は、そのことを一覧の上に示す(見落とさないように)。ページの枠の色の説明は、出ている色だけ
     $('fnote').hidden = !S.only;
@@ -11680,10 +11865,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     renderProgress();
     if (!F.length) { list.innerHTML = '<div class="empty">表示する項目はありません</div>'; return; }
     list.innerHTML = F.map((f, k) => {
-      const v = S.verdict[f.id] || {}, [title, todo] = verdictOf(f);
+      const v = S.verdict[f.id] || {}, [title, todo] = verdictOf(f), description = todoHtml(f, todo);
       return `<div class="item ${S.sel === f.id ? 'sel' : ''} ${isLight(f) ? 'light' : ''}" data-id="${+f.id}" style="--c: var(--c-${colorOf(f)})">
-        <div class="hd"><span class="pnum">${k + 1}</span><span class="selmark">選択中</span><span class="tag" title="${esc(todo)}">${esc(title)}</span><span class="todo ${f.cat === 'J' || f.rec || f.merge ? 'keep' : ''}">${esc(todo)}</span><span class="pg" title="${esc(pageLabel(f.page))}">p.${+f.page}${f.ref ? ' ' + esc(f.goneN && f.refs.length > 1 ? `${f.refs[0]}〜${f.refs[f.refs.length - 1]}` : f.refs ? f.refs.slice(0, 3).join('・') + (f.refs.length > 3 ? ' ほか' : '') : f.ref) : ''}</span></div>
-        ${whatHtml(f)}${f.more ? `<div class="meta">同じ違いが全部で ${+f.more} か所あります（ページの表示で枠を確認）</div>` : ''}${f.vsOld && !f.fromOld ? `<div class="meta">旧版：${f.vsOld === 'same' ? (f.cat === 'T' ? '同じ（前回のまま。直っていない可能性）' : '同じ') : (f.cat === 'T' ? '旧版からも変わっています' : '旧版から変わっています（原稿にない変更）')}</div>` : ''}${f.goneN ? `<div class="meta" title="原稿のうち載せない部分なら OK にしてください">成果物に見当たらない${f.refs && f.refs.length ? '行' : 'まとまり'}が ${+f.goneN} 続いています${f.refs && f.refs.length ? `（${esc(f.refs[0])}〜${esc(f.refs[f.refs.length - 1])}）` : ''}</div>` : ''}${markOf(f)}
+        <div class="hd"><span class="pnum">${k + 1}</span><span class="selmark">選択中</span><span class="tag" title="${esc(todo)}">${esc(title)}</span><span class="todo ${f.cat === 'J' || f.rec || f.merge || description.includes('class="place-toggle"') ? 'keep' : ''}">${description}</span><span class="pg" title="${esc(pageLabel(f.page))}">p.${+f.page}${f.ref ? ' ' + esc(f.goneN && f.refs.length > 1 ? `${f.refs[0]}〜${f.refs[f.refs.length - 1]}` : f.refs ? f.refs.slice(0, 3).join('・') + (f.refs.length > 3 ? ' ほか' : '') : f.ref) : ''}</span></div>
+        ${whatHtml(f)}${f.more ? `<div class="meta">同じ違いが全部で ${countHtml(`${+f.more} か所`, f.places?.repeated, '同じ違い')}あります（ページの表示で枠を確認）</div>` : ''}${f.vsOld && !f.fromOld ? `<div class="meta">旧版：${f.vsOld === 'same' ? (f.cat === 'T' ? '同じ（前回のまま。直っていない可能性）' : '同じ') : (f.cat === 'T' ? '旧版からも変わっています' : '旧版から変わっています（原稿にない変更）')}</div>` : ''}${f.goneN ? `<div class="meta" title="原稿のうち載せない部分なら OK にしてください">成果物に見当たらない${f.refs && f.refs.length ? '行' : 'まとまり'}が ${+f.goneN} 続いています${f.refs && f.refs.length ? `（${esc(f.refs[0])}〜${esc(f.refs[f.refs.length - 1])}）` : ''}</div>` : ''}${markOf(f)}
         ${itemFlip(f) ? `<div class="flipbar"><button class="btn small flipb" title="${esc(itemFlip(f).label)}と成果物を同じ所に重ねて、交互に表示します（キー：P）。ページの表示も同じように切り替わります">${S.flip ? 'パタパタを止める' : 'パタパタで見る'}</button></div>` : ''}
         <div class="crops">${f.old ? '<figure><canvas data-side="O" width="300" height="130"></canvas><figcaption>旧版</figcaption></figure>' : ''}${f.newOnly ? '' : '<figure><canvas data-side="L" width="300" height="130"></canvas><figcaption>原稿</figcaption></figure>'}<figure><canvas data-side="R" width="300" height="130"></canvas><figcaption>成果物${f.approx ? '（およその位置）' : ''}</figcaption></figure>${f.noteBox ? '<figure class="note"><canvas data-side="N" width="300" height="80"></canvas><figcaption>赤字の書き込み</figcaption></figure>' : ''}</div>
         <div class="judge"><button class="btn small ${v.v === 'ok' ? 'on' : ''}" data-v="ok">OK</button><button class="btn small ${v.v === 'fix' ? 'on' : ''}" data-v="fix">要修正</button><button class="btn small ${v.v === 'hold' ? 'on' : ''}" data-v="hold">保留</button><input placeholder="メモ" value="${esc(v.memo || '')}" title="キー：1 OK・2 要修正・3 保留／↑↓ 前後の項目${itemFlip(f) ? '／P パタパタ／D 差分を赤で' : ''}"></div>
@@ -11694,7 +11879,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     list.querySelectorAll('.item').forEach(el => {
       observer.observe(el);
       const id = +el.dataset.id;
-      el.onclick = ev => { if (ev.target.closest('.judge')) return; if (ev.target.closest('.flipb')) { if (S.sel !== id) select(id, false); setFlip(!S.flip); return; } select(id, false); };
+      el.onclick = ev => { if (ev.target.closest('.judge, .place-toggle, .place-list')) return; if (ev.target.closest('.flipb')) { if (S.sel !== id) select(id, false); setFlip(!S.flip); return; } select(id, false); };
       if (S.sel === id) updFlipFig(el);
       el.querySelectorAll('.judge button').forEach(b => b.onclick = () => judge(id, b.dataset.v));
       el.querySelector('.judge input').oninput = e => { const v = S.verdict[id] || {}; v.memo = e.target.value; S.verdict[id] = v; save(); };
@@ -11741,7 +11926,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   キー操作(一覧の項目を選んでいるとき): ↑↓ 前・次の項目、1 OK・2 要修正・3 保留(付けたら次の項目へ)。文字を入れる欄では使わない
   document.addEventListener('keydown', ev => {
     if (!S.res || S.sel == null || $('results').classList.contains('hidden') || !$('savePop').hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
-    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"], .place-toggle, .place-row')) return;
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); stepItem(ev.key === 'ArrowDown' ? 1 : -1); return; }
     const val = { 1: 'ok', 2: 'fix', 3: 'hold' }[ev.key];
     if (!val) return;
@@ -11754,7 +11939,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const k = ev.key === 'p' || ev.key === 'P' ? 'flip' : ev.key === 'd' || ev.key === 'D' ? 'diff' : null;
     if (!k) return;
     if (!S.res || $('results').classList.contains('hidden') || $(k + 'Btn').hidden || !$('savePop').hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
-    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (ev.target && ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"], .place-toggle, .place-row')) return;
     ev.preventDefault(); if (k === 'flip') setFlip(!S.flip); else setDiff(!S.diff);
   });
   $('flipBtn').onclick = () => setFlip(!S.flip);
@@ -11811,16 +11996,18 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     });
   }
 
-  function select(id, fromViewer, keepView) {
-    const prev = S.sel; S.sel = id; const f = S.res.findings[id];
+  function select(id, fromViewer, keepView, place = null) {
+    const prev = S.sel; S.sel = id; S.place = place; const f = S.res.findings[id];
     document.querySelectorAll('.item').forEach(el => el.classList.toggle('sel', +el.dataset.id === id));
     //   切り抜きの枠の色を変える(前に選んでいた項目は項目の色に戻す)。まだ描いていないものは、画面に入ったときに描く
     for (const x of new Set([prev, id])) { const el = x != null && document.querySelector(`.item[data-id="${x}"]`); if (el) updFlipFig(el); if (el && el.dataset.drawn) drawCrops(el); }
     renderLegend();
     if (fromViewer) { const el = document.querySelector(`.item[data-id="${id}"]`); if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
-    if (S.page !== f.page - 1) S.vc = { L: null, R: null };
-    S.page = f.page - 1;
-    if (S.zoom > 1 && !keepView) centerOn(f);
+    const page = (place || f).page - 1;
+    if (S.page !== page) S.vc = { L: null, R: null };
+    S.page = page;
+    if (place) { const center = mid([place.box]); S.vc = { L: center, R: center }; }
+    else if (S.zoom > 1 && !keepView) centerOn(f);
     drawPage(true);
   }
   //   拡大したときの中心(ページの画素): 項目の枠の真ん中。片側に枠がなければ、もう片側と同じ所
@@ -11901,7 +12088,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if (VR) clip(VR, () => { for (const n of rside(f)) put(VR, f.id, n, plain); });
     }
     ctx.globalAlpha = 1;
-    if (sf) {
+    const place = S.place;
+    if (sf || place) {
       const SEL = css.getPropertyValue('--sel').trim();
       const hi = dash => r => {
         ctx.save(); ctx.strokeStyle = ctx.fillStyle = SEL;
@@ -11910,14 +12098,22 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         ctx.globalAlpha = 1; ctx.lineWidth = 2.5; if (dash) ctx.setLineDash([5, 3]); ctx.strokeRect(...r);
         ctx.restore();
       };
-      if (VL) clip(VL, () => { for (const b of marks(sf, 'L')) put(VL, sf.id, b, hi(false)); for (const b of sf.moreBoxes || []) put(VL, sf.id, b, hi(true)); });
-      if (VR && fl && S.phase === 0) clip(VR, () => { for (const n of aBoxes(sf, fl)) put(VR, sf.id, n, hi(false)); });
-      else if (VR) clip(VR, () => { for (const n of marks(sf, 'R')) put(VR, sf.id, n, hi(!!sf.approx)); for (const n of sf.moreNboxes || []) put(VR, sf.id, n, hi(true)); });
+      if (place) {
+        const view = place.side === 'L' ? VL : VR;
+        if (view) clip(view, () => hi(false)(rectOf(view, place.box)));
+      } else {
+        if (VL) clip(VL, () => { for (const b of marks(sf, 'L')) put(VL, sf.id, b, hi(false)); for (const b of sf.moreBoxes || []) put(VL, sf.id, b, hi(true)); });
+        if (VR && fl && S.phase === 0) clip(VR, () => { for (const n of aBoxes(sf, fl)) put(VR, sf.id, n, hi(false)); });
+        else if (VR) clip(VR, () => { for (const n of marks(sf, 'R')) put(VR, sf.id, n, hi(!!sf.approx)); for (const n of sf.moreNboxes || []) put(VR, sf.id, n, hi(true)); });
+      }
     }
     if (fl && VR) flipBadge(ctx, VR.ox + 8, 8, S.phase === 0, fl.label);
     geo = { boxes, VL, VR, H };
     if (Z > 1) $('vscroll').scrollTop = 0;
-    else if (scrollToSel && S.sel !== null) { const f = S.res.findings[S.sel]; $('vscroll').scrollTo({ top: Math.max(0, f.box[1] * sL0 - 150), behavior: 'smooth' }); }
+    else if (scrollToSel && place) {
+      const scale = place.side === 'L' ? sL0 : sR0;
+      $('vscroll').scrollTo({ top: Math.max(0, mid([place.box])[1] * scale - $('vscroll').clientHeight / 2), behavior: 'smooth' });
+    } else if (scrollToSel && S.sel !== null && sf) $('vscroll').scrollTo({ top: Math.max(0, sf.box[1] * sL0 - 150), behavior: 'smooth' });
     $('zLbl').textContent = Z > 1 ? Math.round(Z * 100) + '%' : '全体'; $('zOut').disabled = Z <= 1; $('zIn').disabled = Z >= ZL[ZL.length - 1];
   }
   //   拡大・縮小。at: Ctrl＋ホイールのときのポインタの位置(その下の所を動かさない)
@@ -12148,6 +12344,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const flipOf = fl => (fl && typeof fl === 'object' ? (int(fl.old) != null ? { old: int(fl.old), M: m5(fl.M) } : fl.src ? { src: true } : null) : null);
     const pages = r.pages.map(pg => { pg = pg && typeof pg === 'object' ? pg : {}; return { kind: str(pg.kind), q: int(pg.q) ?? -1, src: int(pg.src), label: pg.label == null ? null : str(pg.label), crop: box4(pg.crop), region: box4(pg.region), left: img(pg.left), right: img(pg.right), base: img(pg.base), flip: flipOf(pg.flip) }; });
     const P = Math.max(1, pages.length);
+    const cleanPlaces = items => Array.isArray(items) ? items.flatMap(h => {
+      const page = int(h?.page), box = box4(h?.box), side = h?.side === 'L' ? 'L' : 'R', pg = pages[page - 1];
+      return box && (side === 'L' ? pg?.left : pg?.right) ? [{ page, box, side, show: str(h.show), ctx: pair(h.ctx) }] : [];
+    }) : [];
+    const cleanGroups = groups => Array.isArray(groups) ? groups.filter(g => g && int(g.count) > 0 && Number.isInteger(g.offset) && g.offset >= 0)
+      .map(g => ({ count: g.count, offset: g.offset, label: str(g.label), items: cleanPlaces(g.items) })) : [];
     //   (同じ所をまとめた項目の中の項目(parts)も、同じようにそろえる。中の項目の中には入れない)
     const clean = (f0, i, deep) => {
       const f = f0 && typeof f0 === 'object' ? f0 : {}, g = { ...f, id: i, page: Math.min(P, Math.max(1, Math.round(num(f.page)) || 1)), cat: str(f.cat), label: str(f.label), box: box4(f.box) || [0, 0, 0, 0], nbox: box4(f.nbox), show: str(f.show), how: str(f.how), note: str(f.note), check: str(f.check) };
@@ -12161,7 +12363,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if ('segs' in f) g.segs = Array.isArray(f.segs) ? f.segs.filter(x => Array.isArray(x) && ['=', '-', '+'].includes(x[0])).map(x => [x[0], str(x[1])]) : [];
       if ('refs' in f) g.refs = Array.isArray(f.refs) ? f.refs.map(str) : [];
       if ('ins' in f) g.ins = Array.isArray(f.ins) ? pair(f.ins) : null;
-      if (f.j || g.cat === 'J') { const j = f.j && typeof f.j === 'object' ? f.j : {}; g.j = { ...j, kind: str(j.kind), msg: str(j.msg), want: str(j.want), ctx: pair(j.ctx) }; }
+      if (f.j || g.cat === 'J') { const j = f.j && typeof f.j === 'object' ? f.j : {}; g.j = { ...j, kind: str(j.kind), msg: str(j.msg), want: str(j.want), ctx: pair(j.ctx), groups: cleanGroups(j.groups) }; }
+      if ('rulePlace' in f) g.rulePlace = int(f.rulePlace);
+      if (f.places && typeof f.places === 'object') g.places = Object.fromEntries(Object.entries(f.places).map(([k, items]) => [k, cleanPlaces(items)]));
+      else delete g.places;
       if (f.lint) g.lint = { c: str(f.lint.c), want: str(f.lint.want), ctx: pair(f.lint.ctx) };
       if (f.s3) g.s3 = { still: !!f.s3.still, far: !!f.s3.far, look: !!f.s3.look, nt: num(f.s3.nt), nr: num(f.s3.nr) };
       if (f.old) g.old = { p: int(f.old.p) ?? -1, box: box4(f.old.box), M: m5(f.old.M) };
@@ -12182,7 +12387,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return {
       findings, pages, oldPages: Array.isArray(r.oldPages) ? r.oldPages.map(img) : [],
       rules: Array.isArray(r.rules) ? r.rules.map(x => ({ frm: str(x && x.frm), to: str(x && x.to), how: str(x && x.how) })) : [],
-      warn: Array.isArray(r.warn) ? r.warn.map(str) : [], seconds: num(r.seconds), mode: MODES[r.mode] ? r.mode : 'marks',
+      rulePlaces: Array.isArray(r.rulePlaces) ? r.rulePlaces.map(cleanPlaces) : [],
+      warn: Array.isArray(r.warn) ? r.warn.map(str) : [],
+      warnPlaces: Object.fromEntries(Object.entries(r.warnPlaces || {}).map(([i, items]) => [i, cleanPlaces(items)])), seconds: num(r.seconds), mode: MODES[r.mode] ? r.mode : 'marks',
       markParts: parts(r.markParts) || [], newParts: parts(r.newParts) || [], oldParts: parts(r.oldParts),
     };
   }
