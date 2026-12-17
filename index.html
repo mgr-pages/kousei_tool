@@ -2396,12 +2396,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     let A = [1, 0, 0, 0, 1, 0], ok = 0;
     if (hyps.length) {
       const eR = inkExtent(ref), eS = inkExtent(small), top = Math.max(...hyps.map(h => h[0]));
-      const miss = M => {
-        if (!eR || !eS) return 0;
+      const gaps = M => {
         const c = (x, y) => [M[0] * x + M[1] * y + M[2], M[3] * x + M[4] * y + M[5]], a = c(eS[0], eS[1]), b = c(eS[2], eS[1]);
-        return Math.abs(a[0] - eR[0]) + Math.abs(a[1] - eR[1]) + Math.abs(b[0] - eR[2]);
+        return [Math.abs(a[0] - eR[0]), Math.abs(a[1] - eR[1]), Math.abs(b[0] - eR[2])];
       };
-      const best = hyps.filter(h => h[0] >= 0.25 * top).reduce((p, q) => (miss(q[1]) < miss(p[1]) ? q : p));
+      const miss = M => (eR && eS ? gaps(M).reduce((u, v) => u + v, 0) : 0);
+      //   文字のある範囲の3つの端がどれも1字（約3mm）以内にそろう重ね方は、余白が動いていない証拠なので、一致点が少なくても候補に残す。
+      //   ページの上の方で字や見出しが増減すると、その下の段落がまとめて動き、動いた段落どうしの一致点のほうが多くなる。
+      //   一致点の多さだけで候補を絞ると余白にそろう重ね方が落ち、動かなかった所（上の段落・欄外の縦の列など）が動いた分だけずれて写る。
+      //   スキャンにページの外の字も写っていて端がそろわないとき（A3に面付けした紙など）は、そろう候補がないので前と同じ。
+      const tol = 3 / 25.4 * PC.DPI, aligned = M => !!(eR && eS) && gaps(M).every(v => v <= tol);
+      const best = hyps.filter(h => h[0] >= 0.25 * top || aligned(h[1])).reduce((p, q) => (miss(q[1]) < miss(p[1]) ? q : p));
       A = best[1]; ok = best[0];
     }
     const M = cv.matFromArray(2, 3, cv.CV_64F, A), s2 = toMatRGBA(small), out = new cv.Mat();
