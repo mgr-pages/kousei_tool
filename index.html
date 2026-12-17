@@ -6719,21 +6719,22 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const next=hitsOf.slice(k+1).find(v=>v.length);
         const moved=part && part.line===line && far(here,offsetOf(part.offsets),c) && next && next[0].line===line && !far(offsetOf(next),here,c);
         if(!part || (line!=null && part.line!=null && line!==part.line) || moved) {
-          part={chars:[],offsets:[]};
+          part={chars:[],offsets:[],hit:[]};
           parts.push(part);
         }
         part.line??=line;
         part.chars.push(c);
+        part.hit.push(hits.length>0);
         part.offsets.push(...hits);
       }
       // 区切るのは位置を合わせるためだけ。読むときは区切る前の行全体で描く（字が増えた・減った分だけ後ろの字が送られる）。
       const whole=parts.length>1?{chars:l.chars}:null;
-      return parts.map(({chars,offsets})=>{
+      return parts.map(({chars,offsets,hit})=>{
         const box=PC.union(chars.map(c=>c.box));
         const hint=offsets.length ? ['dx','dy'].map(k=>Math.round(median(offsets.map(q=>q[k])))) : null;
         //   手がかりを裏づける対応字の数（手がかりから半字以内のずれを示すもの）
         const support=hint ? offsets.filter(q=>Math.hypot(q.dx-hint[0],q.dy-hint[1])<=.5*(box[3]-box[1])).length : 0;
-        return whole?{box,chars,hint,support,whole,start:l.chars.indexOf(chars[0])}:{box,chars,hint,support};
+        return whole?{box,chars,hint,support,hit,whole,start:l.chars.indexOf(chars[0])}:{box,chars,hint,support};
       });
     });
   }
@@ -6764,6 +6765,34 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     // 赤を消した紙は、赤の芯の周り（PC.RED_NEAR）を紙の色で塗ってある。塗った所は紙の字が見えないので比べない。
     d.zone=PC.morph(d.core,d.w,d.h,'dilate',PC.RED_NEAR||7,PC.RED_NEAR||7);
     const lines=sections(group(d),d);
+    // 区切った部分の境目の字の割り振り：対応のない字（紙の字の認識で対応が取れなかった字）は、上の sections では
+    // 前の部分に付けている。組み直しで成果物の1行が紙の2行にまたがると、紙では次の行の頭にある字が前の部分に入り、
+    // 前の部分のずれでは紙に合わず「違う」になり、次の部分は行の頭が欠ける。境目の前後の、対応のない字だけを、
+    // 前後どちらの部分のずれで紙によく合うかで割り振り直す（字の並びの順は保ち、対応のある字は動かさない）。
+    for(let n=0;n+1<lines.length;n++) {
+      const A=lines[n], B=lines[n+1];
+      //   紙の別の行へ続く境目（前後の縦のずれが半字より違う）で、どちらの部分のずれの見当も2字以上の対応で裏づけられている
+      //   ときだけ。同じ行の中の境目では、前後のずれの所に同じ字の並びがあると（「藍雲藍雲」など）、字の認識の対応自体が
+      //   隣の同じ字に付いていることがあり、割り振りの証拠にならない。
+      if(!A.whole || A.whole!==B.whole || !A.hint || !B.hint || !A.hit || !B.hit || A.support<2 || B.support<2 ||
+        Math.abs(A.hint[1]-B.hint[1])<=.5*(A.box[3]-A.box[1])) continue;
+      const S=[...A.chars,...B.chars], lo=A.hit.lastIndexOf(true), hi=A.chars.length+B.hit.indexOf(true);
+      if(lo<0 || hi<A.chars.length || hi-lo<2) continue;
+      const fits=(c,[dx,dy])=>{
+        let best=-1;
+        for(let j=-2;j<=2;j++) for(let i=-2;i<=2;i++) best=Math.max(best,correlation(d,c.box,dx+i,dy+j));
+        return best;
+      };
+      const a=S.map((c,i)=>i>lo && i<hi?fits(c,A.hint):0), b=S.map((c,i)=>i>lo && i<hi?fits(c,B.hint):0);
+      const total=k=>{let v=0; for(let i=lo+1;i<hi;i++) v+=i<k?a[i]:b[i]; return v;};
+      let cut=A.chars.length, top=total(cut);
+      for(let k=lo+1;k<=hi;k++) { const v=total(k); if(v>top) {top=v; cut=k;} }
+      if(cut===A.chars.length) continue;
+      const hit=[...A.hit,...B.hit];
+      A.chars=S.slice(0,cut); A.hit=hit.slice(0,cut); A.box=PC.union(A.chars.map(c=>c.box));
+      B.chars=S.slice(cut); B.hit=hit.slice(cut); B.box=PC.union(B.chars.map(c=>c.box));
+      B.start=A.whole.chars.indexOf(B.chars[0]);
+    }
     function place(l) {
       const [x,y,z,b]=l.box, em=b-y;
       const gaps=lines.filter(q=>q.box[0]<z && q.box[2]>x)
@@ -6885,7 +6914,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if(!l.alternatives.length) continue;
       const [x,y,z,b]=l.box, em=b-y;
       //   隣は、同じ段(縦に半分以上重なる)で左右それぞれいちばん近い行(表のセルは離れているので10字分まで)
-      const level=lines.filter(q=>q!==l && sameFace(q.box,l.box,d.split) &&
+      //   同じ行を分けた部分で、字の認識の対応が紙の別の行を指すもの（組み直しで紙の次の行へ続く所。前後のずれの見当の
+      //   縦の差が半字より大きい）は、紙の上で違う行にあるので隣にしない。同じ紙の行の中で分けた部分は隣にする（表の
+      //   セルが同じ字の取り違えで分かれたときは、分けた部分どうしも同じだけずれている）。
+      const apart=q=>l.whole && q.whole===l.whole && l.hint && q.hint && Math.abs(l.hint[1]-q.hint[1])>.5*em;
+      const level=lines.filter(q=>q!==l && sameFace(q.box,l.box,d.split) && !apart(q) &&
         Math.min(q.box[3],b)-Math.max(q.box[1],y)>.5*Math.min(em,q.box[3]-q.box[1]));
       const side=(gap)=>level.map(q=>[gap(q),q]).filter(([g])=>g>=0 && g<10*em).sort((p,q)=>p[0]-q[0])[0]?.[1];
       const row=[side(q=>x-q.box[2]),side(q=>q.box[0]-z)].filter(Boolean);
@@ -6962,6 +6995,27 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         }
         if(!p) continue;
         Object.assign(l,{dx:p.dx,dy:p.dy,score:p.score,found:shift(l.box,p.dx,p.dy),alternatives:[],byNeighbours:true});
+      }
+      // それでも離れた候補がほぼ同点で残る行（頁に何度も出る並び「並べます。」など）は、紙の同じ場所に対応できる
+      // 成果物の行は1つだけ、という原則で絞る：候補の所の紙の字が、すでに位置の決まった行（候補が1つで、周りと
+      // そろう行）の字で、その行がそこの紙にこの行と同じくらい（点数の差 .05 まで）よく合っていれば、そこは同じ並びが
+      // 別の行にも出ているだけで、この行の場所ではない（その行の方がそこによく合わなければ、そこの字はこの行のもので
+      // その行の方が違うのかもしれないので除かない）。残る候補が1つだけならそこで確かめる。同じ行を分けた部分どうしは、
+      // 境目で字を足した・消した分だけ重なりうるので除かない。
+      measureDrift(lines,d.split);
+      const owned=lines.filter(q=>!q.alternatives.length && (q.drift===null || q.drift<=DRIFT));
+      const area2=q=>(q[2]-q[0])*(q[3]-q[1]);
+      const cross=(p,q)=>Math.max(0,Math.min(p[2],q[2])-Math.max(p[0],q[0]))*Math.max(0,Math.min(p[3],q[3])-Math.max(p[1],q[1]));
+      for(const l of lines) {
+        if(!l.alternatives.length) continue;
+        const free=[{dx:l.dx,dy:l.dy,score:l.score},...l.alternatives].filter(p=>{
+          const f=shift(l.box,p.dx,p.dy);
+          return !owned.some(q=>q!==l && !(l.whole && q.whole===l.whole) && q.score>=p.score-.05 &&
+            cross(q.found,f)>=.5*Math.min(area2(q.found),area2(f)));
+        });
+        if(free.length!==1) continue;
+        const p=free[0];
+        Object.assign(l,{dx:p.dx,dy:p.dy,score:p.score,found:shift(l.box,p.dx,p.dy),alternatives:[],byOwners:true});
       }
     }
     for(const l of lines) {delete l.retry; delete l.fine; delete l.refine; delete l.atHint;}
