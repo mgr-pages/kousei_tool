@@ -904,9 +904,15 @@
         let p = a, q = b;
         while (q < l.chars.length && l.chars[q].c === l.chars[q - (b - a)].c) q++;
         while (p > 0 && l.chars[p - 1].c === l.chars[p - 1 + (b - a)].c) p--;
-        return { line: l, chars, old: chars.map(x => paper(l, x)), read: l.reads[i], wide: l.chars.slice(p, q) };
+        //   範囲が行の外の紙の字形から付いたときは、その字形（ink）も範囲の根拠として持つ
+        const ink = (l.inkMarks || []).filter(([k]) => k >= a && k < b).map(([, e]) => e);
+        return { line: l, chars, old: chars.map(x => paper(l, x)), read: l.reads[i], wide: l.chars.slice(p, q), ink };
       }));
-    const overlaps = (c, r) => r.chars.some((x, i) => touches(c, x.box, r.old[i]));
+    // 範囲と変化が重なるのは、範囲の字が変化の枠に触れるとき、または範囲の根拠の紙の字形が変化の紙の枠に入るとき
+    // （字が消えた所の紙の字形は、消えた字の変化の枠に入り、行の照合では隣の字の範囲にもなる。同じ字形からの同じ変化）。
+    // 後者は、範囲の読みが成り立たなかったときだけ（読めた範囲は、消えた字を前後の字とともに示せるので別に残す）。
+    const overlaps = (c, r) => r.chars.some((x, i) => touches(c, x.box, r.old[i])) ||
+      (!!c.obox && !r.read?.ok && r.ink.some(e => ov(c.obox, e)));
     const causes = {
       taken: '行の追加・移動の可能性', alternatives: '似た行が複数', hidden: '赤で隠れている',
       drift: '位置が周りと合わない', margin: '字が見分けにくい', fit: '画像が不鮮明'

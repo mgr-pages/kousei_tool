@@ -6743,12 +6743,14 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   const sameFace=(p,q,split)=>(p[1]>=split)===(q[1]>=split);
   function measureDrift(lines,split=Infinity) {
     // 隣の行・セルと同じだけずれているか。どの隣とも合わない行は、離れた似た所に合っただけかもしれない。
+    // ただし紙の位置合わせのままの所（ずれ 0,0）は離れた所ではないので、隣のずれと並べて比べる相手にする
+    // （組み直しの段落の頭の部分や、表の入れ替わった行のすぐ下の行は、隣がみな動いても自分は動いていない）。
     for(const l of lines) {
       const [x,y,z,b]=l.box, e=b-y;
       const near=lines.filter(q=>q!==l && sameFace(q.box,l.box,split) && (
         (Math.min(z,q.box[2])>Math.max(x,q.box[0]) && Math.abs(q.box[1]-y)<3*e) ||
         (Math.min(b,q.box[3])-Math.max(y,q.box[1])>.5*e && Math.max(q.box[0]-z,x-q.box[2])<3*e)));
-      l.drift=near.length?Math.min(...near.map(q=>Math.hypot(q.dx-l.dx,q.dy-l.dy)))/e:null;
+      l.drift=near.length?Math.min(Math.hypot(l.dx,l.dy),...near.map(q=>Math.hypot(q.dx-l.dx,q.dy-l.dy)))/e:null;
     }
   }
 
@@ -7858,12 +7860,16 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if(m!==null && m<0 && (far>9 || m<rank.mid-KEEP*rank.mad)) mark(i);
         else if((m!==null && m<0) || far>9) causes.add('margin');
       }
-      for(const [p,,r] of l.extra) {
-        const centre=(p+r)/2;
+      //   行の外の紙の字形は、いちばん近い字を範囲にする。どの字形から付けた範囲かを残す（同じ字形を別の変化が
+      //   すでに示しているときに、同じ変化として重ねられるように）。
+      l.inkMarks=[];
+      for(const e of l.extra) {
+        const [p,,r]=e, centre=(p+r)/2;
         let k=0;
         for(const [i,c] of l.chars.entries())
           if(Math.abs((c.box[0]+c.box[2])/2+(c.at?.[0]??l.dx)-centre)<Math.abs((l.chars[k].box[0]+l.chars[k].box[2])/2+(l.chars[k].at?.[0]??l.dx)-centre)) k=i;
         mark(k);
+        l.inkMarks.push([k,e]);
       }
       if(l.drift!==null && l.drift>DRIFT) causes.add('drift');
       // 違う範囲に続く赤で隠れた字は、同じとも確かめられていないので範囲に含める（隠れた字の所で字が足された・消えたことがある）。
@@ -8108,7 +8114,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if(!turned(l)) return l;
       const [dx,dy]=turn.backShift([l.dx,l.dy]);
       return {...l,inner:l,vertical:true,box:turn.back(l.box),found:turn.back(l.found),dx,dy,
-        extra:l.extra.map(r=>moved.get(r)),
+        extra:l.extra.map(r=>moved.get(r)),inkMarks:(l.inkMarks||[]).map(([k,r])=>[k,moved.get(r)]),
         chars:l.chars.map(c=>({...c,box:turn.back(c.box),at:c.at&&turn.backShift(c.at)}))};
     });
     return {assess:(l,a,b,external)=>assess(l.inner||l,a,b,external),lines:out,verticalBoxes,residual:kept,calibration,unexplained};
@@ -9034,9 +9040,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         let p = a, q = b;
         while (q < l.chars.length && l.chars[q].c === l.chars[q - (b - a)].c) q++;
         while (p > 0 && l.chars[p - 1].c === l.chars[p - 1 + (b - a)].c) p--;
-        return { line: l, chars, old: chars.map(x => paper(l, x)), read: l.reads[i], wide: l.chars.slice(p, q) };
+        //   範囲が行の外の紙の字形から付いたときは、その字形（ink）も範囲の根拠として持つ
+        const ink = (l.inkMarks || []).filter(([k]) => k >= a && k < b).map(([, e]) => e);
+        return { line: l, chars, old: chars.map(x => paper(l, x)), read: l.reads[i], wide: l.chars.slice(p, q), ink };
       }));
-    const overlaps = (c, r) => r.chars.some((x, i) => touches(c, x.box, r.old[i]));
+    // 範囲と変化が重なるのは、範囲の字が変化の枠に触れるとき、または範囲の根拠の紙の字形が変化の紙の枠に入るとき
+    // （字が消えた所の紙の字形は、消えた字の変化の枠に入り、行の照合では隣の字の範囲にもなる。同じ字形からの同じ変化）。
+    // 後者は、範囲の読みが成り立たなかったときだけ（読めた範囲は、消えた字を前後の字とともに示せるので別に残す）。
+    const overlaps = (c, r) => r.chars.some((x, i) => touches(c, x.box, r.old[i])) ||
+      (!!c.obox && !r.read?.ok && r.ink.some(e => ov(c.obox, e)));
     const causes = {
       taken: '行の追加・移動の可能性', alternatives: '似た行が複数', hidden: '赤で隠れている',
       drift: '位置が周りと合わない', margin: '字が見分けにくい', fit: '画像が不鮮明'
