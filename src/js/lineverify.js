@@ -153,6 +153,16 @@
         (Math.min(b,q.box[3])-Math.max(y,q.box[1])>.5*e && Math.max(q.box[0]-z,x-q.box[2])<3*e)));
       l.drift=near.length?Math.min(Math.hypot(l.dx,l.dy),...near.map(q=>Math.hypot(q.dx-l.dx,q.dy-l.dy)))/e:null;
     }
+    // 紙の上で、読む順のすぐ前の行（周りとずれがそろう行）の直後に続けて見つかった行も、離れた所ではない
+    // （組み直しで成果物の行の頭が紙の前の行の末尾へ送られた部分は、成果物の上の隣とはずれがそろわないが、紙の上では
+    // 前の行の続きの所にある）。
+    for(let n=1;n<lines.length;n++) {
+      const l=lines[n], p=lines[n-1];
+      if(!(l.drift>DRIFT) || !(p.drift===null || p.drift<=DRIFT) || !l.found || !p.found || !sameFace(p.box,l.box,split)) continue;
+      const e=l.box[3]-l.box[1], a=l.found, b=p.found;
+      const level=Math.min(a[3],b[3])-Math.max(a[1],b[1])>.5*Math.min(e,b[3]-b[1]), gap=a[0]-b[2];
+      if(level && gap>=-.25*e && gap<=1.5*e) l.drift=Math.abs(a[1]-b[1])/e;
+    }
   }
 
   function neighbourhood(sure,split=Infinity,none=[0,0]) {
@@ -836,7 +846,7 @@
       }
       const keep=(v,r,fit=null)=>{
         if(v.score!==undefined && r.score<=v.score) return;
-        Object.assign(v,{score:r.score,dx:r.dx,dy:r.dy,shift:r.shift,tail:r.tail,fit});
+        Object.assign(v,{score:r.score,dx:r.dx,dy:r.dy,shift:r.shift,tail:r.tail,fit,pic:r.pic});
         if(r.score>bestScore) {bestScore=r.score; bestPic=r.pic;}
       };
       // 見本帳の字（候補で描き足す字）は、ほかの行から切り出した絵なので、切り出した行の縦横の位置の端数
@@ -885,16 +895,33 @@
         // 窓の中に入る字だけを文字列にする。段落の途中の行で窓を行末で切ったときは、切った所より先（中心が窓の外）の字は
         // 紙と比べていないので入れない（入れると、行末の先に字を足しただけの、見た目が「そのまま」と同じ候補が別の読みになる）。
         const xs=placed(v,v.tail);
-        v.text=''; v.lead='';
+        v.text=''; v.lead=''; v.inside=new Set();
         for(const [k,it] of v.items.entries()) {
           const at=lineStart+v.dx+xs[k]+(v.fit?.get(k)?.[0]||0);
-          if(at+it.width>X0+reach && at<X1text-reach && at+it.width/2<X1) v.text+=it.t; else if(at<=X0+reach) v.lead+=it.t;
+          if(at+it.width>X0+reach && at<X1text-reach && at+it.width/2<X1) {v.text+=it.t; v.inside.add(k);} else if(at<=X0+reach) v.lead+=it.t;
         }
       }
       list.sort((u,v)=>v.score-u.score);
+      // 読みは行に候補の変更を当てた変化の範囲の字で作る（assess）が、紙と比べたのは窓の中の字だけ。窓を行末で切ったとき、
+      // 字を足す候補は行末の字を窓の外へ押し出し、窓の中では正しい候補（入れ替え・置き換え）と同じ字の並びに見える。
+      // 読みには比べていない字が入る（紙「43」が「434」と読まれる）。窓の中で同じ字の並びになり、窓の中の字だけで読みが
+      // 作れる候補があれば、そちらを1位にする（窓の中の証拠は同じで、比べていない字を言わずに済む）。そういう候補がない
+      // ときは、窓の外の字も含めて読む（長い字の並びが消えた所の後ろの字など。窓は候補どうしで同じ所に固定するので、
+      // 長く足す候補ほど後ろの字が窓の外に出る）。2位との差は、これまでどおり窓の中の字の並びが違う候補と比べる。
+      const span=v=>{
+        const at=v.at??a, d=v.kind==='追加'?1:v.kind==='削除'?-1:v.kind==='外の仮説'?[...v.to].length-(b-a):0;
+        return [Math.min(a,at),Math.max(b,at+(v.kind==='入れ替え'?2:v.kind==='追加'?0:1))+d];
+      };
+      const seen=v=>{const [lo,hi]=span(v); for(let k=lo;k<hi;k++) if(!v.inside.has(k)) return false; return true;};
+      //   1位が窓の中で「そのまま」と同じ字の並びなら、これまでどおり「そのまま」として扱う（assess）。入れ替えない。
+      if(!seen(list[0]) && list[0].text!==list.find(v=>v.kind==='same').text) {
+        const alt=list.findIndex(v=>v.text===list[0].text && seen(v));
+        if(alt>0) {list.unshift(...list.splice(alt,1)); bestPic=list[0].pic;}
+      }
       // 1位の絵を採点した位置のまま比較する。小窓ごとの位置探索はしない。
       list[0].squares=squareErrors(Ww,H,x=>1-match(bestPic,H,H,X0+x,y0+list[0].dy,scan,Ww,x));
       list[0].inkSquares=squareErrors(Ww,H,x=>measure([x,0,x+H,H],X0,y0+list[0].dy,bestPic,Ww));
+      list.win=[X0,y0+list[0].dy,X1,y0+list[0].dy+H];
       return list;
     }
     return {hypotheses,atlas,draw};
@@ -1235,6 +1262,70 @@
       l.taken=owners.some(q=>!border(q) && cross(q.found,l.found)>=.5*Math.min(area2(q.found),area2(l.found)));
       if(!l.taken) owners.push(l);
     }
+    // 並びの順の入れ替わり：同じ高さに続く行・セルを1つのまとまり（表の1行、1行を分けた部分）とし、上下に重なる
+    // まとまりどうしで、成果物の上下の順と紙の上下の順が逆になっていれば、どちらかが動いている（行の入れ替え・移動）。
+    // 隣とずれがそろうかだけでは、行ごと動いたまとまりは中で互いにそろうので見えない。削除・追加で詰まった・下がった
+    // 行は順が保たれるので、ここでは動いたとしない。逆になる相手のいちばん多いまとまりから順に動いたとし、逆が
+    // なくなるまで続ける（入れ替えでは片方だけが残る）。どちらが動いたかは、広い範囲（上下10行・横に重なるもの）の
+    // まとまりのずれの中央値から離れている方とする（遠くの似た所に2行そろって置き違えられると、その2行は互いに
+    // そろい、逆になる相手の数では正しい行の方が多くなる）。離れ方が同じなら、逆になる相手の多い方、上下の隣と
+    // ずれがそろう数の少ない方。置き場所の当てにならない行（周りとずれが合わない・紙の場所を取り合った・候補が
+    // 並ぶ）は、比べに入れない（その行の位置で、ほかの行を動いたとはいえない）。
+    // 行を探すふつうの範囲（位置合わせから上下に行送り3つ分・左右に字2つ分、place と同じ）の外で見つかった行も比べない。
+    // その行は紙の字の読みの対応を手がかりに、紙の別の所（貼り込んだ差し替えの段落など）で見つかったもので、近くの行との
+    // 上下の順は意味を持たない（並びの順で見つけるのは、ふつうの範囲の中で入れ替わった行）。
+    {
+      const near=l=>{
+        const [x,,z]=l.box, e=l.box[3]-l.box[1], step=Math.max(2,Math.round(e/10));
+        const gaps=lines.filter(q=>q.box[0]<z && q.box[2]>x).map(q=>Math.abs(q.box[1]-l.box[1])).filter(v=>v>.7*e && v<3*e);
+        const pitch=gaps.length?Math.min(...gaps):1.5*e;
+        return Math.abs(l.dx)<=2*e+step && Math.abs(l.dy)<=3*pitch+step;
+      };
+      const placed=lines.filter(l=>l.found && !l.alternatives.length && !l.taken && (l.drift===null || l.drift<=DRIFT) && near(l));
+      const unit=new Map(), units=[];
+      for(const l of placed) {
+        if(unit.has(l)) continue;
+        const u={lines:[l]}; unit.set(l,u); units.push(u);
+        for(let k=0;k<u.lines.length;k++) {
+          const a=u.lines[k], e=a.box[3]-a.box[1];
+          for(const q of placed) if(!unit.has(q) && sameFace(q.box,a.box,split) &&
+            Math.min(a.box[3],q.box[3])-Math.max(a.box[1],q.box[1])>.5*Math.min(e,q.box[3]-q.box[1]) &&
+            Math.max(q.box[0]-a.box[2],a.box[0]-q.box[2])<3*e) {unit.set(q,u); u.lines.push(q);}
+        }
+      }
+      for(const u of units) {
+        u.box=[Math.min(...u.lines.map(l=>l.box[0])),Math.min(...u.lines.map(l=>l.box[1])),Math.max(...u.lines.map(l=>l.box[2])),Math.max(...u.lines.map(l=>l.box[3]))];
+        u.e=median(u.lines.map(l=>l.box[3]-l.box[1]));
+        u.paper=median(u.lines.map(l=>l.box[1]+l.dy));
+        u.dx=median(u.lines.map(l=>l.dx)); u.dy=median(u.lines.map(l=>l.dy));
+      }
+      //   そろう数は、上下の隣（横に重なり3行以内）と、同じ高さに並ぶまとまり（表の同じ行のほかの列）で数える。
+      const beside=(u,v)=>u!==v && sameFace(u.box,v.box,split) && (
+        Math.min(u.box[3],v.box[3])-Math.max(u.box[1],v.box[1])>.5*Math.min(u.e,v.e) ||
+        (Math.min(u.box[2],v.box[2])>Math.max(u.box[0],v.box[0]) && Math.max(v.box[1]-u.box[3],u.box[1]-v.box[3])<3*Math.max(u.e,v.e)));
+      for(const u of units) u.support=units.filter(v=>beside(u,v) && Math.hypot(u.dx-v.dx,u.dy-v.dy)<.5*Math.max(u.e,v.e)).length;
+      for(const u of units) {
+        const wide=units.filter(v=>v!==u && sameFace(u.box,v.box,split) && Math.min(u.box[2],v.box[2])>Math.max(u.box[0],v.box[0]) &&
+          Math.abs(v.box[1]-u.box[1])<10*Math.max(u.e,v.e));
+        u.away=wide.length?Math.hypot(u.dx-median(wide.map(v=>v.dx)),u.dy-median(wide.map(v=>v.dy)))/u.e:0;
+      }
+      const against=new Map(units.map(u=>[u,new Set()]));
+      for(const u of units) for(const v of units) {
+        if(u===v || !sameFace(u.box,v.box,split) || Math.min(u.box[2],v.box[2])<=Math.max(u.box[0],v.box[0])) continue;
+        const e=Math.max(u.e,v.e);
+        if(v.box[1]-u.box[3]<3*e && u.box[1]<v.box[1]-.5*e && u.paper>v.paper+.5*e) {against.get(u).add(v); against.get(v).add(u);}
+      }
+      for(;;) {
+        let worst=null;
+        const rank=u=>[Math.round(u.away*2)/2,against.get(u).size,-u.support];
+        const before=(u,v)=>{const a=rank(u), b=rank(v); for(let i=0;i<a.length;i++) if(a[i]!==b[i]) return a[i]>b[i]; return false;};
+        for(const [u,s] of against) if(s.size && (!worst || before(u,worst))) worst=u;
+        if(!worst) break;
+        for(const l of worst.lines) {l.outOfOrder=true; l.moveUnit=worst;}
+        for(const v of against.get(worst)) against.get(v).delete(worst);
+        against.delete(worst);
+      }
+    }
     for(const l of lines) {
       l.ranges=[];
       const mark=i=>{
@@ -1272,7 +1363,7 @@
         mark(k);
         l.inkMarks.push([k,e]);
       }
-      if(l.drift!==null && l.drift>DRIFT) causes.add('drift');
+      if((l.drift!==null && l.drift>DRIFT) || l.outOfOrder) causes.add('drift');
       // 違う範囲に続く赤で隠れた字は、同じとも確かめられていないので範囲に含める（隠れた字の所で字が足された・消えたことがある）。
       for(const r of l.ranges) {
         while(r[0]>0 && l.chars[r[0]-1].hidden) r[0]--;
@@ -1402,7 +1493,7 @@
       const lo=Math.min(a,top.at??a), hi=Math.max(b,(top.at??b)+(top.kind==='入れ替え'?2:top.kind==='追加'?0:1));
       const r={range:[a0,b0],kind:top.kind,at:top.at==null?top.at:top.at-(part.start||0),to:top.to,
         text:edited.slice(lo,hi+edited.length-cs.length).join(''),same:cs.slice(lo,hi).join(''),window:top.text,
-        lead,score:top.score,second:second?.score,idScore:id.score};
+        lead,score:top.score,second:second?.score,idScore:id.score,win:list.win};
       if(globalThis.window?.__pcDebugLines) Object.assign(r,{secText:second?second.kind+':'+second.text:null,need});
       // 赤の書き込みで大半が隠れた字は読まない（隠れた字の代わりに「何もない」が合ってしまう）。取り消し線のように
       // 字の一部にかかるだけなら、候補の違いは見える所に出る（見えない所でしか違わなければ「2位と差がない」で落ちる）。

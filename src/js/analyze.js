@@ -968,9 +968,13 @@
       return c;
     }
     const kept = [];
-    const strong = (c, l) => (l.status === 'same' || (l.status === 'different' && !l.doubt)) &&
-      l.chars.every(x => !touches(c, x.box, paper(l, x)) || (!x.hidden && !x.read && x.far <= F));
-    const splitRanges = new Map(), lineParts = new Map(), outsideParts = [];
+    //   字ごとの確かめ：赤に隠れず、別の字に読めず、合い方がふだんから外れていない字
+    const weak = (c, l) => l.chars.filter(x => touches(c, x.box, paper(l, x)) && !(!x.hidden && !x.read && x.far <= F));
+    //   行の置き場所に問題がなく、確かめられない理由が字ごとのもの（見分けにくい字・赤で隠れた字）だけの行は、
+    //   字ごとの確かめで足りる（行全体を確かめられないとすると、その行に触れる候補が行全体の項目になる）。
+    const local = l => l.status === 'unknown' && l.causes.length > 0 && l.causes.every(k => k === 'margin' || k === 'hidden');
+    const strong = (c, l) => (l.status === 'same' || (l.status === 'different' && !l.doubt) || local(l)) && !weak(c, l).length;
+    const splitRanges = new Map(), lineParts = new Map(), outsideParts = [], byMove = new Map();
     function split(c, rows, ink) {
       const parts = [];
       function part(obox, nbox, hits, rs, rest = [], evsrc = 'split') {
@@ -994,16 +998,20 @@
             }
           }
         } else if (!strong(c, l)) {
-          const o = clip(c.obox, l.found), n = clip(c.nbox, l.box);
+          //   字ごとの理由だけの行は、字ごとの確かめに通らない字だけを示す
+          const few = local(l) ? weak(c, l) : null;
+          const o = few ? union(few.map(x => paper(l, x))) : clip(c.obox, l.found), n = few ? union(few.map(x => x.box)) : clip(c.nbox, l.box);
           const move = (b, sign) => b.map((v, i) => v + sign * ((i % 2 ? l.dy : l.dx) || 0));
-          const ob = o || move(n, 1), nb = n || move(o, -1), prev = lineParts.get(l);
+          const key = l.moveUnit || l, ob = o || move(n, 1), nb = n || move(o, -1), prev = lineParts.get(key);
           // 同じ行に重なる候補が複数あっても、確かめられない行は1件にする（候補の枠を合わせる）。
-          if (prev && ov(prev.obox, ob) || prev && ov(prev.nbox, nb)) {
-            prev.obox = union([prev.obox, ob]); prev.nbox = union([prev.nbox, nb]);
+          // 並びの順で動いたとしたまとまり（表の1行など）は、まとまりごとに1件にする。
+          if (prev && (l.moveUnit || prev.lineOnly || ov(prev.obox, ob) || ov(prev.nbox, nb))) {
+            prev.obox = union([prev.obox, ob].filter(Boolean)); prev.nbox = union([prev.nbox, nb].filter(Boolean));
             prev.oi = span(sp.ot, prev.obox); prev.nj = span(sp.nt, prev.nbox);
             evidence(prev, [l], [], []);
-            parts.push(prev);
-          } else lineParts.set(l, part(ob, nb, [l], []));
+            //   1行だけに触れる候補の項目（下の lineOnly）は、それだけで残してあるので部品にしない
+            if (!prev.lineOnly) parts.push(prev);
+          } else lineParts.set(key, part(ob, nb, [l], []));
         }
       }
       // 外接枠の白地は変化にせず、行外の字形・残留インクをまとめて残す。
@@ -1066,7 +1074,31 @@
       const hits = rows;
       const rs = ranges.filter(r => overlaps(c, r));
       if (!ink.length && !rs.length && hits.length && hits.every(l => strong(c, l))) continue;
-      kept.push(evidence(c, hits, rs, ink));
+      //   並びの順で動いたとしたまとまりの行だけが根拠の候補（読みも説明できないインクもない）は、まとまりごとに1件にする
+      //   （表の行の入れ替えで、セルごとの字の違いが1行分の件数になるのを防ぐ）。
+      const unit = hits.length && !rs.length && !ink.length && hits.every(l => l.moveUnit && l.moveUnit === hits[0].moveUnit) ? hits[0].moveUnit : null;
+      const prev = unit && byMove.get(unit);
+      if (prev) {
+        prev.obox = union([prev.obox, c.obox].filter(Boolean)); prev.nbox = union([prev.nbox, c.nbox].filter(Boolean));
+        prev.oi = span(sp.ot, prev.obox); prev.nj = span(sp.nt, prev.nbox);
+        prev.moveHits = [...new Set([...prev.moveHits, ...hits])];
+        evidence(prev, prev.moveHits, [], []);
+        continue;
+      }
+      //   確かめられない1行だけに触れる候補（読みも説明できないインクもない）は、その行の1件にする。同じ行に触れる
+      //   別の候補（行ごとに分けた大きな候補の部品など）と、同じ行の確かめられなさを2件に分けて示さない。
+      const only = !unit && !rs.length && !ink.length && hits.length === 1 && hits[0].status === 'unknown' && !local(hits[0]) ? hits[0] : null;
+      const same = only && lineParts.get(only);
+      if (same) {
+        same.obox = union([same.obox, c.obox].filter(Boolean)); same.nbox = union([same.nbox, c.nbox].filter(Boolean));
+        same.oi = span(sp.ot, same.obox); same.nj = span(sp.nt, same.nbox);
+        evidence(same, [only], [], []);
+        continue;
+      }
+      const item = evidence(c, hits, rs, ink);
+      if (unit) { item.moveHits = hits; byMove.set(unit, item); }
+      if (only) { item.lineOnly = true; lineParts.set(only, item); }
+      kept.push(item);
     }
     // 追加分同士は互いを覆い隠さない。赤字照合には紙の枠に対応する字形の範囲を渡す。
     const existing = [...kept.flatMap(c => c.parts || [c]), ...im];
@@ -1084,10 +1116,11 @@
     const assigned = new Set([...lines, ...columns].flatMap(l => l.extra));
     for (const r of residual) if (!assigned.has(r) && !existing.some(c => c.obox && ov(c.obox, r)))
       add(r, r, [], [], [r]);
+    //   並びの順で動いたとしたまとまり（表の1行など）は、セルごとに分けず1件にする。
     const groups = new Map();
     for (const l of lines) {
       const row = sp.nl.find(t => ov(t.box, l.box));
-      const key = row?.blk?.join(',') || l;
+      const key = l.moveUnit || row?.blk?.join(',') || l;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(l);
     }
@@ -1177,6 +1210,12 @@
         }
       }
       // 1件の変化を分割しない。置き換える位置が一意に決まるものを描く。
+      //   位置は区切る前の行の上で数える（区切った行は区切る前の行全体で読む。前の部分の末尾と次の部分の頭は同じ位置）。
+      {
+        const at = k => [k.line.whole?.chars || k.line.chars, k.a + (k.line.start || 0), k.b + (k.line.start || 0)];
+        const same = (u, v) => { const [p, a, b] = at(u), [q, c, d] = at(v); return p === q && a === c && b === d; };
+        for (let i = candidates.length - 1; i > 0; i--) if (candidates.slice(0, i).some(k => same(k, candidates[i]))) candidates.splice(i, 1);
+      }
       if (window.__pcDebug) (PC._trialDbg = PC._trialDbg || []).push({ after, guess, n: candidates.length, obox: c.obox && c.obox.map(Math.round), nbox: c.nbox && c.nbox.map(Math.round), lines: verification.lines.filter(l => c.obox && l.found && ov(c.obox, l.found)).map(l => [l.status, l.chars.map(x => x.c).join(''), l.dx, l.dy]) });
       if (candidates.length === 1) trials.push({c, after, guess, ...candidates[0]});
     }
@@ -1241,9 +1280,36 @@
         //   描いて確かめた直す前の字は、読めた字として扱う(全体の直し・以下同様の元にする)
         if (c.paperImage && before !== after) {
           c.before = before; c.paperImage = false; c.show = before + '→' + c.after; delete c.why;
+          //   読めた変化は、行の照合で読めたものと同じく差分の部分も持つ（ビューアの強調・項目の字の比べに使う）
+          c.diff = { segs: charSegs(before, c.after), same: false, ob: [c.obox].filter(Boolean), nb: [c.nbox].filter(Boolean) };
         }
         if (!known.some(([B, A]) => B === before && A === after)) known.push([before, after]);
       }
+    }
+    //   描いて確かめた変化は、描いた窓（紙の上の、変えた所の前後の字を含む範囲）全体で紙とよく合った。紙の側が窓の中に
+    //   すっぽり入る、直す前の字の読めなかった項目（同じ行の隣の字の読めなかった範囲や、同じ紙の字形を成果物の別の字と
+    //   対にしたもの）は、その変化で説明がつくので外す。窓の中に別の違いがあれば、描いた読みは窓で合わず確かめられないので、
+    //   別の変化を外すことはない。
+    for (const d of pages) {
+      const done = (d.verification?.trials || []).filter(t => t.c.confirmed?.read?.win && !t.line.vertical);
+      if (!done.length) continue;
+      const inside = (b, w) => b[0] >= w[0] - 2 && b[1] >= w[1] - 2 && b[2] <= w[2] + 2 && b[3] <= w[3] + 2;
+      const level = (a, b) => Math.min(a[3], b[3]) - Math.max(a[1], b[1]) > 0.5 * Math.min(a[3] - a[1], b[3] - b[1]);
+      //   外した項目に結んだ赤字は、説明をつけた変化に結び直す（赤字の照合の結果を失わない）。
+      const gone = new Map();
+      for (const c of d.ch.flatMap(c => c.parts || [c])) {
+        if (c.confirmed || !c.paperImage || c.kind !== 'text' || c.hw || !c.obox) continue;
+        const t = done.find(t => t.c !== c && inside(c.obox, t.c.confirmed.read.win) && (!c.nbox || level(c.nbox, t.line.box)));
+        if (t) gone.set(c, t.c);
+      }
+      if (!gone.size) continue;
+      for (const c of d.ch) if (c.parts) {
+        const left = c.parts.filter(p => !gone.has(p));
+        if (!left.length) gone.set(c, gone.get(c.parts[0]));
+        else c.parts = left;
+      }
+      for (const a of d.an || []) if (a.hit) a.hit = [...new Set(a.hit.map(h => gone.get(h) || h))];
+      d.ch = d.ch.filter(c => !gone.has(c));
     }
     for (const d of pages) if (d.verification) {
       delete d.verification.trials;

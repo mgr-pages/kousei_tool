@@ -36,7 +36,13 @@ const below = [0, 12, 20, 22];
 const group = check([], [uncertain, {...uncertain, box: below, found: below}]);
 assert.equal(group.length, 1);
 assert.equal(group[0].paperCat, 'I');
-const [hidden] = check([change()], [{...uncertain, causes: ['hidden']}]);
+// 確かめられない理由が字ごとのもの（赤で隠れた字）だけの行は、字ごとに確かめる。隠れた字に触れる候補だけを、その字の枠で示す。
+const covered = {...uncertain, causes: ['hidden'], chars: [{box, far: 0, hidden: true}, {box: right, far: 0}]};
+const [hidden] = check([change()], [covered]);
+assert.deepEqual(hidden.nbox, box);
+assert.equal(check([change(right)], [covered]).length, 0);
+// 確かめられない1行に触れる候補が2つあっても、その行の1件にする。
+assert.equal(check([change(), change(right)], [uncertain]).length, 1);
 assert.equal(hidden.paperCat, 'C2');
 assert.equal(hidden.before, '');
 assert.equal(hidden.paperImage, true);
