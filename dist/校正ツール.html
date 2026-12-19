@@ -7280,8 +7280,13 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           if(D[0].box[0]<x0-.5*em || D[0].box[0]>x0+1.5*em) continue;
           if(!best || dy<best[0]) best=[dy,D];
         }
-        //   行末まで詰まっている（次の行より行末が手前で終わっていない）ときだけ、段落の続きとみなす
-        if(best && end>=best[1].at(-1).box[2]-em) out.set(C,best[1].slice(0,3));
+        //   行末まで詰まっている（次の行より行末が手前で終わっていない）ときだけ、段落の続きとみなす。
+        //   同じ高さで右に別の行があり、その頭まで字3つ分より空いているときは、行末の先に字が入る余地がある（表の
+        //   次のセルなど）。折り返しは起きないので続きとみなさない（続きとみなすと読みの窓を行末で切り、字を足す候補が
+        //   行末の字を窓の外へ押し出して、比べられないまま得をする）。段の間のふつうの空き（字1〜2つ分）はこれより狭い。
+        const right=rows.filter(D=>D!==C && D[0].box[0]>=end && Math.min(D[0].box[3],y1)-Math.max(D[0].box[1],y0)>.5*em)
+          .reduce((v,D)=>Math.min(v,D[0].box[0]),Infinity);
+        if(best && end>=best[1].at(-1).box[2]-em && (right===Infinity || right-end<=3*em)) out.set(C,best[1].slice(0,3));
       }
       return out;
     })();
