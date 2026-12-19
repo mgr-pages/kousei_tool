@@ -915,7 +915,7 @@
       (!!c.obox && !r.read?.ok && r.ink.some(e => ov(c.obox, e)));
     const causes = {
       taken: '行の追加・移動の可能性', alternatives: '似た行が複数', hidden: '赤で隠れている',
-      drift: '位置が周りと合わない', margin: '字が見分けにくい', fit: '画像が不鮮明'
+      drift: '位置が周りと合わない', margin: '字が見分けにくい', fit: '画像が不鮮明', ocr: '文字の読み取りでは別の字'
     };
     function outputText(c) {
       // 語の単位で拾うと、枠の外の字まで入る（表の長い数字の1字だけが違うときなど）。枠の中に中心がある字に絞る。
@@ -959,7 +959,9 @@
         // 読んだ結果が「候補どうしを見分けられない」だけ（1位がそのまま・2位と差がない・そのままと差がない）で、説明できない
         // インクもないときは、違いがあると分かったわけではない。似た字が見分けられないことをそのまま伝える。
         const alike = rs.length && !ink.length && rs.every(r => ['そのままが最もよい', '2位と差がない', 'そのままと差がない'].includes(r.read?.why));
-        c.why = different ? (alike ? causes.margin : '違いはあるが読めない') : added ? reason : '行の照合では確かめられない（' + reason + '）';
+        //   文字の読み取りだけが違いの根拠のときは、そう伝える（読んだ字は示さない）
+        const byOcr = !ink.length && rs.length && rs.every(r => r.read?.ocr);
+        c.why = different ? (byOcr ? '字が違うかもしれない（紙の字を読み取ると成果物と別の字）' : alike ? causes.margin : '違いはあるが読めない') : added ? reason : '行の照合では確かめられない（' + reason + '）';
         const cls = t => [...t].map(ch => /[0-9０-９]/.test(ch) ? 'd' : /[A-Za-zＡ-Ｚａ-ｚ]/.test(ch) ? 'a' : /[\u3040-\u30ff]/.test(ch) ? 'k' : /[\u4e00-\u9fff]/.test(ch) ? 'K' : /\s/.test(ch) ? '' : 's').join('');
         if (window.__pcDebugLines) (PC._evDbg = PC._evDbg || []).push({ why: c.why, added, src: c.evsrc || null, o: !!c.obox, n: !!c.nbox, cls: cls(c.after || ''),
           wh: c.nbox ? [Math.round(c.nbox[2] - c.nbox[0]), Math.round(c.nbox[3] - c.nbox[1])] : null, oi: c.oi ? c.oi[1] - c.oi[0] : null, nj: c.nj ? c.nj[1] - c.nj[0] : null, ink: ink.length, rs: rs.length, rsWhy: rs.map(r => r.read?.why || null),
@@ -1346,12 +1348,15 @@
     if (!digital && nref) {
       const page = PC.lineVerify.cropPage(await PC.pageText(nref.doc, nref.q), nref.crop);
       if (page.chars.some(c => page.items[c.it].bl != null || page.items[c.it].vert)) {
+        const scan = PC.gray(sp.O);
         verification = PC.lineVerify.verify({
-          page, w: nw.w, h: nw.h, scan: PC.gray(sp.O),
+          page, w: nw.w, h: nw.h, scan,
           render: PC.gray(nw), core: sp.core, matched, pairs, ot: sp.ot, nt: sp.nt,
           handwriting: [...sp.hw].map(i => sp.ot[i].box)
         });
         verification.vertical = verification.verticalBoxes.length;
+        //   見本帳にない字への書き換えの疑いを、文字の読み取りで確かめる（読める環境のときだけ）
+        if (PC.ocrCanRead?.()) verification.ocrRead = await PC.lineVerify.ocrSuspects(verification, scan, nw.w, nw.h);
       }
     }
     // 縦の行も含め、紙の原稿に推定文字を使わない。

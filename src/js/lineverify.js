@@ -1627,5 +1627,45 @@
     const items = page.items.map(i => ({...i, box:shift(i.box), bl:i.bl == null ? i.bl : i.bl-y}));
     return {...page, chars, items};
   }
-  PC.lineVerify={locate,verify,cropPage,directions,turnColumns};
+  // ---- 見本帳にない字への書き換えの疑いを、文字の読み取り（OCR）で確かめる ----
+  //   字形の比べは、成果物のページにある字（見本帳）としか比べられない。成果物にない字（指示のない書き換えで消えた字）が紙にあると、
+  //   どの見本にも負けず（m≥0）、合い方の外れ（far）が少し大きいだけになり、ふつうの字のばらつきと見分けられない。
+  //   その字だけ、前後1字ずつを含めて紙を OCR で読む。前後の字が成果物どおりに読め、真ん中が成果物と別の字（読み違えやすい組でない）と
+  //   確かに読めたときだけ、その字を違う範囲にする（読んだ字は示さない。項目は「画像で確認」になる）。
+  //   v: verify の結果、scan: 位置合わせした紙（灰色、幅 w・高さ h）、read: PC.ocrReadGray
+  const OCR_LO=2.5, OCR_HI=9, OCR_CONF=85;
+  async function ocrSuspects(v,scan,w,h,read=PC.ocrReadGray) {
+    let n=0;
+    const kanaKanji=t=>/^[\u3041-\u30ff\u3400-\u9fff\uf900-\ufaff]$/.test(t);
+    for(const l of v.lines) {
+      if(l.vertical || l.status==='vertical' || l.inner) continue;
+      for(const [i,c] of l.chars.entries()) {
+        if(i===0 || i===l.chars.length-1 || c.hidden || c.read || c.far==null || c.far<OCR_LO || c.far>OCR_HI) continue;
+        if(!kanaKanji(c.c) || l.ranges.some(([a,b])=>a<=i && i<b)) continue;
+        const win=l.chars.slice(i-1,i+2);
+        if(win.some(q=>q.hidden)) continue;
+        const bs=win.map(q=>{const [dx,dy]=q.at||[l.dx,l.dy]; return [q.box[0]+dx,q.box[1]+dy,q.box[2]+dx,q.box[3]+dy];});
+        const H=Math.max(...bs.map(b=>b[3]-b[1])), p=Math.round(.3*H);
+        const syms=await read(scan,w,h,[Math.min(...bs.map(b=>b[0]))-p,Math.min(...bs.map(b=>b[1]))-p,Math.max(...bs.map(b=>b[2]))+p,Math.max(...bs.map(b=>b[3]))+p]);
+        if(!syms) return n;   // 読めない環境
+        n++;
+        let hit=null;
+        for(let j=1;j+1<syms.length;j++) {
+          if(syms[j-1].c!==win[0].c || syms[j+1].c!==win[2].c) continue;
+          const x=syms[j];
+          if([...x.c].length===1 && kanaKanji(x.c) && x.conf>=OCR_CONF && !PC.ocrAlike(x.c,c.c)) hit=x;
+        }
+        if(!hit) continue;
+        c.ocrSuspect=true;
+        const k=l.ranges.filter(([a])=>a<i).length;
+        l.ranges.splice(k,0,[i,i+1]);
+        l.reads=l.reads||[];
+        l.reads.splice(k,0,{range:[i,i+1],ok:false,why:'文字の読み取りでは別の字',ocr:true});
+        if(!l.causes.includes('ocr')) l.causes.push('ocr');
+        if(l.status==='same' || l.status==='unknown') l.status=(l.alternatives.length || l.taken)?'unknown':'different';
+      }
+    }
+    return n;
+  }
+  PC.lineVerify={locate,verify,cropPage,directions,turnColumns,ocrSuspects};
 })(globalThis.PC);

@@ -41,6 +41,7 @@ async function main() {
     const f = path.join(root, 'src/js', n + '.js');
     vm.runInThisContext(fs.readFileSync(f, 'utf8'), { filename: f });
   }
+  require('../ocrnode.cjs')(nm);
   const folder = process.argv[2];
   if (!folder || folder.startsWith('--') || (process.argv.includes('--json') && !process.argv[process.argv.indexOf('--json')+1])) {
     throw Error('node test/gen/check.cjs 出力フォルダ [--only-totals] [--json 出力.json]');
@@ -65,6 +66,7 @@ async function main() {
     }
   }
   report();
+  await PC.ocrRelease?.();
 }
 
 const area = ([x,y,z,w]) => Math.max(0,z-x)*Math.max(0,w-y);

@@ -41,6 +41,7 @@ async function main() {
     const f = path.join(root, 'src/js', n + '.js');
     vm.runInThisContext(fs.readFileSync(f, 'utf8'), { filename: f });
   }
+  require(path.join(repo, 'test/ocrnode.cjs'))(nm);
 
  const [marksPath,newPath,out,oldPath]=process.argv.slice(2);
  const files=p=>p.split(',').sort().map(f=>({name:path.basename(f),buf:Uint8Array.from(fs.readFileSync(f)).buffer}));
@@ -49,5 +50,6 @@ async function main() {
  const r=await PC.analyze({marks,newDoc,oldDoc});
  fs.writeFileSync(out,JSON.stringify(r.findings)); if(process.env.CDBG) fs.writeFileSync(out+".confirm.json",JSON.stringify(PC._confirmDbg||[])); fs.writeFileSync(out+".trial.json",JSON.stringify(PC._trialDbg||[])); if(process.env.CDBG) fs.writeFileSync(out+".lv.json",JSON.stringify(PC._lvDbg||[])); fs.writeFileSync(out+".vc.json",JSON.stringify(PC._vcDbg||[])); fs.writeFileSync(out+".lay.json",JSON.stringify(PC._layDbg||[])); if(PC._lvLines) fs.writeFileSync(out+".lines.json",JSON.stringify(PC._lvLines)); fs.writeFileSync(out+".text.json",JSON.stringify(PC._lvText||[])); if(PC._lvImgs) PC._lvImgs.forEach((I,n)=>{for(const k of ["scan","render","core"]) fs.writeFileSync(out+"."+n+"."+k+".pgm",Buffer.concat([Buffer.from("P5\n"+I.w+" "+I.h+"\n255\n"),Buffer.from(k==="core"?I[k].map(v=>v?0:255):I[k])]));});
  console.log(out,r.findings.length);
+ await PC.ocrRelease?.();
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

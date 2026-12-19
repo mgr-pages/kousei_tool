@@ -10,6 +10,7 @@
   async function worker(vert) {
     const key = vert ? 'v' : 'h';
     if (!workers[key]) workers[key] = (async () => {
+      if (PC.ocrMakeWorker) return PC.ocrMakeWorker(vert);   // 試験（Node）では外から作業者を渡す
       if (!window.Tesseract) return null;
       if (!workerUrl) { const src = bytes('tess-worker'); if (!src) return null; workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' })); }
       const lang = bytes(vert ? 'tess-jpn_vert' : 'tess-jpn'), url = workerUrl;
@@ -22,7 +23,29 @@
     return workers[key];
   }
   PC.ocrAvailable = () => !!(window.Tesseract && document.getElementById('tess-worker'));
+  PC.ocrCanRead = () => !!PC.ocrMakeWorker || PC.ocrAvailable();
   PC.ocrDebug = { worker, readRegion };
+  // ---- 灰色の画像（紙のスキャン）の一部を読む ----
+  //   g: 画素ごとの明るさ（幅 W・高さ H）、box: 読む所（画素）。返り値: [{ c, conf, box(画素) }]（読めた字の順）。読めないときは null
+  PC.ocrReadGray = async (g, W, H, box) => {
+    const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1])), x1 = Math.min(W, Math.ceil(box[2])), y1 = Math.min(H, Math.ceil(box[3]));
+    const w = await worker(false); if (!w) return null;
+    if (x1 - x0 < 8 || y1 - y0 < 8) return [];
+    const c = document.createElement('canvas'); c.width = x1 - x0; c.height = y1 - y0;
+    const ctx = c.getContext('2d'), im = ctx.createImageData(c.width, c.height);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const v = g[y * W + x], k = ((y - y0) * c.width + (x - x0)) * 4; im.data[k] = im.data[k + 1] = im.data[k + 2] = v; im.data[k + 3] = 255; }
+    ctx.putImageData(im, 0, 0);
+    let r;
+    try { r = await w.recognize(c, {}, { blocks: true, text: false }); }
+    catch (e) { return null; }
+    finally { c.width = c.height = 0; }
+    const out = [];
+    for (const bl of r.data.blocks || []) for (const p of bl.paragraphs) for (const l of p.lines) for (const wd of l.words) for (const s of wd.symbols) {
+      const t = (s.text || '').trim(); if (!t) continue;
+      out.push({ c: t, conf: s.confidence, box: [x0 + s.bbox.x0, y0 + s.bbox.y0, x0 + s.bbox.x1, y0 + s.bbox.y1] });
+    }
+    return out;
+  };
   PC.ocrRelease = async () => { for (const k of Object.keys(workers)) { const w = await workers[k]; if (w) await w.terminate(); delete workers[k]; } };
 
   // 読み違えやすい字の組(OCR の字は、組のほかの字とも同じとみなす)
@@ -102,6 +125,9 @@
   //   位置の分からない字(データファイルの原稿)は、ページの候補のうちインクの多いものから max か所まで読む
   //   候補(文字データのない文字らしい所)はページごとに1回だけ探し、読んだ結果も覚えておく(2度は読まない)
   const same = (a, b) => a === b || (() => { const s = altOf(a); return !!s && s.has(PC.fold(b)); })();
+  //   読み違えやすい字どうしか（濁点・半濁点の有無も同じとみる）。紙の字の疑い確かめで使う
+  const plain = c => PC.fold(c).normalize('NFD').replace(/[\u3099\u309a]/g, '');
+  PC.ocrAlike = (a, b) => same(a, b) || plain(a) === plain(b);
   const lcs = (a, b) => { const A = [...a].map(PC.fold), B = [...b].map(PC.fold); let prev = new Uint16Array(B.length + 1); for (const x of A) { const cur = new Uint16Array(B.length + 1); for (let j = 1; j <= B.length; j++) cur[j] = same(x, B[j - 1]) ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]); prev = cur; } return prev[B.length]; };
   PC.ocrAugment = async (doc, q, B, img, targets, step = () => {}, max = 30) => {
     if (!targets || !targets.length) return 0;

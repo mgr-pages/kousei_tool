@@ -4446,6 +4446,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   async function worker(vert) {
     const key = vert ? 'v' : 'h';
     if (!workers[key]) workers[key] = (async () => {
+      if (PC.ocrMakeWorker) return PC.ocrMakeWorker(vert);   // 試験（Node）では外から作業者を渡す
       if (!window.Tesseract) return null;
       if (!workerUrl) { const src = bytes('tess-worker'); if (!src) return null; workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' })); }
       const lang = bytes(vert ? 'tess-jpn_vert' : 'tess-jpn'), url = workerUrl;
@@ -4458,7 +4459,29 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return workers[key];
   }
   PC.ocrAvailable = () => !!(window.Tesseract && document.getElementById('tess-worker'));
+  PC.ocrCanRead = () => !!PC.ocrMakeWorker || PC.ocrAvailable();
   PC.ocrDebug = { worker, readRegion };
+  // ---- 灰色の画像（紙のスキャン）の一部を読む ----
+  //   g: 画素ごとの明るさ（幅 W・高さ H）、box: 読む所（画素）。返り値: [{ c, conf, box(画素) }]（読めた字の順）。読めないときは null
+  PC.ocrReadGray = async (g, W, H, box) => {
+    const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1])), x1 = Math.min(W, Math.ceil(box[2])), y1 = Math.min(H, Math.ceil(box[3]));
+    const w = await worker(false); if (!w) return null;
+    if (x1 - x0 < 8 || y1 - y0 < 8) return [];
+    const c = document.createElement('canvas'); c.width = x1 - x0; c.height = y1 - y0;
+    const ctx = c.getContext('2d'), im = ctx.createImageData(c.width, c.height);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const v = g[y * W + x], k = ((y - y0) * c.width + (x - x0)) * 4; im.data[k] = im.data[k + 1] = im.data[k + 2] = v; im.data[k + 3] = 255; }
+    ctx.putImageData(im, 0, 0);
+    let r;
+    try { r = await w.recognize(c, {}, { blocks: true, text: false }); }
+    catch (e) { return null; }
+    finally { c.width = c.height = 0; }
+    const out = [];
+    for (const bl of r.data.blocks || []) for (const p of bl.paragraphs) for (const l of p.lines) for (const wd of l.words) for (const s of wd.symbols) {
+      const t = (s.text || '').trim(); if (!t) continue;
+      out.push({ c: t, conf: s.confidence, box: [x0 + s.bbox.x0, y0 + s.bbox.y0, x0 + s.bbox.x1, y0 + s.bbox.y1] });
+    }
+    return out;
+  };
   PC.ocrRelease = async () => { for (const k of Object.keys(workers)) { const w = await workers[k]; if (w) await w.terminate(); delete workers[k]; } };
 
   // 読み違えやすい字の組(OCR の字は、組のほかの字とも同じとみなす)
@@ -4538,6 +4561,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   //   位置の分からない字(データファイルの原稿)は、ページの候補のうちインクの多いものから max か所まで読む
   //   候補(文字データのない文字らしい所)はページごとに1回だけ探し、読んだ結果も覚えておく(2度は読まない)
   const same = (a, b) => a === b || (() => { const s = altOf(a); return !!s && s.has(PC.fold(b)); })();
+  //   読み違えやすい字どうしか（濁点・半濁点の有無も同じとみる）。紙の字の疑い確かめで使う
+  const plain = c => PC.fold(c).normalize('NFD').replace(/[\u3099\u309a]/g, '');
+  PC.ocrAlike = (a, b) => same(a, b) || plain(a) === plain(b);
   const lcs = (a, b) => { const A = [...a].map(PC.fold), B = [...b].map(PC.fold); let prev = new Uint16Array(B.length + 1); for (const x of A) { const cur = new Uint16Array(B.length + 1); for (let j = 1; j <= B.length; j++) cur[j] = same(x, B[j - 1]) ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]); prev = cur; } return prev[B.length]; };
   PC.ocrAugment = async (doc, q, B, img, targets, step = () => {}, max = 30) => {
     if (!targets || !targets.length) return 0;
@@ -8226,7 +8252,47 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const items = page.items.map(i => ({...i, box:shift(i.box), bl:i.bl == null ? i.bl : i.bl-y}));
     return {...page, chars, items};
   }
-  PC.lineVerify={locate,verify,cropPage,directions,turnColumns};
+  // ---- 見本帳にない字への書き換えの疑いを、文字の読み取り（OCR）で確かめる ----
+  //   字形の比べは、成果物のページにある字（見本帳）としか比べられない。成果物にない字（指示のない書き換えで消えた字）が紙にあると、
+  //   どの見本にも負けず（m≥0）、合い方の外れ（far）が少し大きいだけになり、ふつうの字のばらつきと見分けられない。
+  //   その字だけ、前後1字ずつを含めて紙を OCR で読む。前後の字が成果物どおりに読め、真ん中が成果物と別の字（読み違えやすい組でない）と
+  //   確かに読めたときだけ、その字を違う範囲にする（読んだ字は示さない。項目は「画像で確認」になる）。
+  //   v: verify の結果、scan: 位置合わせした紙（灰色、幅 w・高さ h）、read: PC.ocrReadGray
+  const OCR_LO=2.5, OCR_HI=9, OCR_CONF=85;
+  async function ocrSuspects(v,scan,w,h,read=PC.ocrReadGray) {
+    let n=0;
+    const kanaKanji=t=>/^[\u3041-\u30ff\u3400-\u9fff\uf900-\ufaff]$/.test(t);
+    for(const l of v.lines) {
+      if(l.vertical || l.status==='vertical' || l.inner) continue;
+      for(const [i,c] of l.chars.entries()) {
+        if(i===0 || i===l.chars.length-1 || c.hidden || c.read || c.far==null || c.far<OCR_LO || c.far>OCR_HI) continue;
+        if(!kanaKanji(c.c) || l.ranges.some(([a,b])=>a<=i && i<b)) continue;
+        const win=l.chars.slice(i-1,i+2);
+        if(win.some(q=>q.hidden)) continue;
+        const bs=win.map(q=>{const [dx,dy]=q.at||[l.dx,l.dy]; return [q.box[0]+dx,q.box[1]+dy,q.box[2]+dx,q.box[3]+dy];});
+        const H=Math.max(...bs.map(b=>b[3]-b[1])), p=Math.round(.3*H);
+        const syms=await read(scan,w,h,[Math.min(...bs.map(b=>b[0]))-p,Math.min(...bs.map(b=>b[1]))-p,Math.max(...bs.map(b=>b[2]))+p,Math.max(...bs.map(b=>b[3]))+p]);
+        if(!syms) return n;   // 読めない環境
+        n++;
+        let hit=null;
+        for(let j=1;j+1<syms.length;j++) {
+          if(syms[j-1].c!==win[0].c || syms[j+1].c!==win[2].c) continue;
+          const x=syms[j];
+          if([...x.c].length===1 && kanaKanji(x.c) && x.conf>=OCR_CONF && !PC.ocrAlike(x.c,c.c)) hit=x;
+        }
+        if(!hit) continue;
+        c.ocrSuspect=true;
+        const k=l.ranges.filter(([a])=>a<i).length;
+        l.ranges.splice(k,0,[i,i+1]);
+        l.reads=l.reads||[];
+        l.reads.splice(k,0,{range:[i,i+1],ok:false,why:'文字の読み取りでは別の字',ocr:true});
+        if(!l.causes.includes('ocr')) l.causes.push('ocr');
+        if(l.status==='same' || l.status==='unknown') l.status=(l.alternatives.length || l.taken)?'unknown':'different';
+      }
+    }
+    return n;
+  }
+  PC.lineVerify={locate,verify,cropPage,directions,turnColumns,ocrSuspects};
 })(globalThis.PC);
 
 // ---- analyze.js ----
@@ -9147,7 +9213,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       (!!c.obox && !r.read?.ok && r.ink.some(e => ov(c.obox, e)));
     const causes = {
       taken: '行の追加・移動の可能性', alternatives: '似た行が複数', hidden: '赤で隠れている',
-      drift: '位置が周りと合わない', margin: '字が見分けにくい', fit: '画像が不鮮明'
+      drift: '位置が周りと合わない', margin: '字が見分けにくい', fit: '画像が不鮮明', ocr: '文字の読み取りでは別の字'
     };
     function outputText(c) {
       // 語の単位で拾うと、枠の外の字まで入る（表の長い数字の1字だけが違うときなど）。枠の中に中心がある字に絞る。
@@ -9191,7 +9257,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         // 読んだ結果が「候補どうしを見分けられない」だけ（1位がそのまま・2位と差がない・そのままと差がない）で、説明できない
         // インクもないときは、違いがあると分かったわけではない。似た字が見分けられないことをそのまま伝える。
         const alike = rs.length && !ink.length && rs.every(r => ['そのままが最もよい', '2位と差がない', 'そのままと差がない'].includes(r.read?.why));
-        c.why = different ? (alike ? causes.margin : '違いはあるが読めない') : added ? reason : '行の照合では確かめられない（' + reason + '）';
+        //   文字の読み取りだけが違いの根拠のときは、そう伝える（読んだ字は示さない）
+        const byOcr = !ink.length && rs.length && rs.every(r => r.read?.ocr);
+        c.why = different ? (byOcr ? '字が違うかもしれない（紙の字を読み取ると成果物と別の字）' : alike ? causes.margin : '違いはあるが読めない') : added ? reason : '行の照合では確かめられない（' + reason + '）';
         const cls = t => [...t].map(ch => /[0-9０-９]/.test(ch) ? 'd' : /[A-Za-zＡ-Ｚａ-ｚ]/.test(ch) ? 'a' : /[\u3040-\u30ff]/.test(ch) ? 'k' : /[\u4e00-\u9fff]/.test(ch) ? 'K' : /\s/.test(ch) ? '' : 's').join('');
         if (window.__pcDebugLines) (PC._evDbg = PC._evDbg || []).push({ why: c.why, added, src: c.evsrc || null, o: !!c.obox, n: !!c.nbox, cls: cls(c.after || ''),
           wh: c.nbox ? [Math.round(c.nbox[2] - c.nbox[0]), Math.round(c.nbox[3] - c.nbox[1])] : null, oi: c.oi ? c.oi[1] - c.oi[0] : null, nj: c.nj ? c.nj[1] - c.nj[0] : null, ink: ink.length, rs: rs.length, rsWhy: rs.map(r => r.read?.why || null),
@@ -9578,12 +9646,15 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (!digital && nref) {
       const page = PC.lineVerify.cropPage(await PC.pageText(nref.doc, nref.q), nref.crop);
       if (page.chars.some(c => page.items[c.it].bl != null || page.items[c.it].vert)) {
+        const scan = PC.gray(sp.O);
         verification = PC.lineVerify.verify({
-          page, w: nw.w, h: nw.h, scan: PC.gray(sp.O),
+          page, w: nw.w, h: nw.h, scan,
           render: PC.gray(nw), core: sp.core, matched, pairs, ot: sp.ot, nt: sp.nt,
           handwriting: [...sp.hw].map(i => sp.ot[i].box)
         });
         verification.vertical = verification.verticalBoxes.length;
+        //   見本帳にない字への書き換えの疑いを、文字の読み取りで確かめる（読める環境のときだけ）
+        if (PC.ocrCanRead?.()) verification.ocrRead = await PC.lineVerify.ocrSuspects(verification, scan, nw.w, nw.h);
       }
     }
     // 縦の行も含め、紙の原稿に推定文字を使わない。
