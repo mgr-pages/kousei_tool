@@ -26,14 +26,21 @@
   PC.ocrCanRead = () => !!PC.ocrMakeWorker || PC.ocrAvailable();
   PC.ocrDebug = { worker, readRegion };
   // ---- 灰色の画像（紙のスキャン）の一部を読む ----
-  //   g: 画素ごとの明るさ（幅 W・高さ H）、box: 読む所（画素）。返り値: [{ c, conf, box(画素) }]（読めた字の順）。読めないときは null
-  PC.ocrReadGray = async (g, W, H, box) => {
+  //   g: 画素ごとの明るさ（幅 W・高さ H）、box: 読む所（画素）、f: 拡大の倍率。返り値: [{ c, conf, box(画素) }]（読めた字の順）。読めないときは null
+  PC.ocrReadGray = async (g, W, H, box, f = 1) => {
     const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1])), x1 = Math.min(W, Math.ceil(box[2])), y1 = Math.min(H, Math.ceil(box[3]));
     const w = await worker(false); if (!w) return null;
     if (x1 - x0 < 8 || y1 - y0 < 8) return [];
-    const c = document.createElement('canvas'); c.width = x1 - x0; c.height = y1 - y0;
-    const ctx = c.getContext('2d'), im = ctx.createImageData(c.width, c.height);
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const v = g[y * W + x], k = ((y - y0) * c.width + (x - x0)) * 4; im.data[k] = im.data[k + 1] = im.data[k + 2] = v; im.data[k + 3] = 255; }
+    //   f: 拡大の倍率（1 はそのまま。ほかは双線形で拡大して読む）
+    const cw = Math.round((x1 - x0) * f), chh = Math.round((y1 - y0) * f);
+    const c = document.createElement('canvas'); c.width = cw; c.height = chh;
+    const ctx = c.getContext('2d'), im = ctx.createImageData(cw, chh);
+    for (let j = 0; j < chh; j++) for (let i = 0; i < cw; i++) {
+      const sx = Math.min(x1 - 1.001, Math.max(x0, x0 + (i + .5) / f - .5)), sy = Math.min(y1 - 1.001, Math.max(y0, y0 + (j + .5) / f - .5));
+      const a = Math.floor(sx), b = Math.floor(sy), u = sx - a, w = sy - b;
+      const v = (g[b * W + a] * (1 - u) + g[b * W + a + 1] * u) * (1 - w) + (g[(b + 1) * W + a] * (1 - u) + g[(b + 1) * W + a + 1] * u) * w, k = (j * cw + i) * 4;
+      im.data[k] = im.data[k + 1] = im.data[k + 2] = v; im.data[k + 3] = 255;
+    }
     ctx.putImageData(im, 0, 0);
     let r;
     try { r = await w.recognize(c, {}, { blocks: true, text: false }); }
@@ -42,7 +49,7 @@
     const out = [];
     for (const bl of r.data.blocks || []) for (const p of bl.paragraphs) for (const l of p.lines) for (const wd of l.words) for (const s of wd.symbols) {
       const t = (s.text || '').trim(); if (!t) continue;
-      out.push({ c: t, conf: s.confidence, box: [x0 + s.bbox.x0, y0 + s.bbox.y0, x0 + s.bbox.x1, y0 + s.bbox.y1] });
+      out.push({ c: t, conf: s.confidence, box: [x0 + s.bbox.x0 / f, y0 + s.bbox.y0 / f, x0 + s.bbox.x1 / f, y0 + s.bbox.y1 / f] });
     }
     return out;
   };

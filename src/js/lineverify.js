@@ -1628,34 +1628,52 @@
     return {...page, chars, items};
   }
   // ---- 見本帳にない字への書き換えの疑いを、文字の読み取り（OCR）で確かめる ----
-  //   字形の比べは、成果物のページにある字（見本帳）としか比べられない。成果物にない字（指示のない書き換えで消えた字）が紙にあると、
-  //   どの見本にも負けず（m≥0）、合い方の外れ（far）が少し大きいだけになり、ふつうの字のばらつきと見分けられない。
-  //   その字だけ、前後1字ずつを含めて紙を OCR で読む。前後の字が成果物どおりに読め、真ん中が成果物と別の字（読み違えやすい組でない）と
-  //   確かに読めたときだけ、その字を違う範囲にする（読んだ字は示さない。項目は「画像で確認」になる）。
+  //   字形の比べは、成果物のページにある同じ書体の字（見本帳）としか比べられない。成果物にない字（指示のない書き換えで消えた字。
+  //   細字にはあるが太字にはない字も同じ）が紙にあると、どの見本にも負けず（m≥0）、合い方の外れ（far）が少し大きいだけになり、
+  //   ふつうの字のばらつきと見分けられない。その字だけ、前後1字ずつを含めて紙を OCR で読む。
+  //   読む字：外れが、ページの基準（0）と行の中央値の低いほうより OCR_LO 以上大きい字。far はページ全体でならした値なので、
+  //   きれいに刷れた行（太字・大きな字。中央値が負）では、行の中の目立つ外れがページの基準に届かない。同じ行は書体も刷り具合も
+  //   同じなので、行の中央値からの外れで比べる（行の中央値が正の行は、これまでどおりページの基準で比べる）。
+  //   読み方：そのままの大きさと2倍に拡大した紙の2通りで読む（OCR の確からしさは拡大の倍率で上下し、どちらか1つに決めると
+  //   読める紙と読めない紙が出る。どちらか1つで別の字と読めただけでは、もう一方で前後の字も読めない所の読み違いを拾う）。
+  //   2通りとも、前後の字が成果物どおりで真ん中が成果物と別の字（読み違えやすい組でない）と読め、少なくとも一方の確からしさが
+  //   OCR_CONF 以上のときだけ、その字を違う範囲にする（読んだ字は示さない。項目は「画像で確認」になる）。
   //   v: verify の結果、scan: 位置合わせした紙（灰色、幅 w・高さ h）、read: PC.ocrReadGray
-  const OCR_LO=2.5, OCR_HI=9, OCR_CONF=85;
+  const OCR_LO=2.5, OCR_HI=9, OCR_CONF=85, OCR_SCALES=[1,2];
   async function ocrSuspects(v,scan,w,h,read=PC.ocrReadGray) {
     let n=0;
     const kanaKanji=t=>/^[\u3041-\u30ff\u3400-\u9fff\uf900-\ufaff]$/.test(t);
+    const median=a=>{const s=[...a].sort((x,y)=>x-y), k=s.length>>1; return s.length%2?s[k]:(s[k-1]+s[k])/2;};
     for(const l of v.lines) {
       if(l.vertical || l.status==='vertical' || l.inner) continue;
+      const fars=l.chars.filter(q=>!q.hidden && q.far!=null).map(q=>q.far);
+      const base=fars.length>=3 ? Math.min(0,median(fars)) : 0;
       for(const [i,c] of l.chars.entries()) {
-        if(i===0 || i===l.chars.length-1 || c.hidden || c.read || c.far==null || c.far<OCR_LO || c.far>OCR_HI) continue;
+        if(i===0 || i===l.chars.length-1 || c.hidden || c.read || c.far==null || c.far-base<OCR_LO || c.far>OCR_HI) continue;
         if(!kanaKanji(c.c) || l.ranges.some(([a,b])=>a<=i && i<b)) continue;
         const win=l.chars.slice(i-1,i+2);
         if(win.some(q=>q.hidden)) continue;
         const bs=win.map(q=>{const [dx,dy]=q.at||[l.dx,l.dy]; return [q.box[0]+dx,q.box[1]+dy,q.box[2]+dx,q.box[3]+dy];});
         const H=Math.max(...bs.map(b=>b[3]-b[1])), p=Math.round(.3*H);
-        const syms=await read(scan,w,h,[Math.min(...bs.map(b=>b[0]))-p,Math.min(...bs.map(b=>b[1]))-p,Math.max(...bs.map(b=>b[2]))+p,Math.max(...bs.map(b=>b[3]))+p]);
-        if(!syms) return n;   // 読めない環境
-        n++;
-        let hit=null;
-        for(let j=1;j+1<syms.length;j++) {
-          if(syms[j-1].c!==win[0].c || syms[j+1].c!==win[2].c) continue;
-          const x=syms[j];
-          if([...x.c].length===1 && kanaKanji(x.c) && x.conf>=OCR_CONF && !PC.ocrAlike(x.c,c.c)) hit=x;
+        const box=[Math.min(...bs.map(b=>b[0]))-p,Math.min(...bs.map(b=>b[1]))-p,Math.max(...bs.map(b=>b[2]))+p,Math.max(...bs.map(b=>b[3]))+p];
+        // 読みごとに：前後の字が成果物どおりの所で、真ん中が成果物どおり（same）・別の字（diff）・前後が読めない（none）
+        let hit=null, verdict='diff';
+        for(const f of OCR_SCALES) {
+          const syms=await read(scan,w,h,box,f);
+          if(!syms) return n;   // 読めない環境
+          n++;
+          let got='none';
+          for(let j=1;j+1<syms.length;j++) {
+            if(syms[j-1].c!==win[0].c || syms[j+1].c!==win[2].c) continue;
+            const x=syms[j];
+            if(PC.ocrAlike(x.c,c.c)) { got='same'; break; }
+            got='diff';
+            if([...x.c].length===1 && kanaKanji(x.c) && x.conf>=OCR_CONF && (!hit || x.conf>hit.conf)) hit=x;
+          }
+          if(got!=='diff') { verdict=got; break; }   // 成果物どおりに読めた・読めない所は、ほかの倍率で読まない
         }
-        if(!hit) continue;
+        if(globalThis.window?.__pcDebugOcr) (PC._ocrDbg=PC._ocrDbg||[]).push({t:l.chars.map(q=>q.c).join(''),i,c:c.c,far:+c.far.toFixed(2),base:+base.toFixed(2),verdict,hit:hit&&hit.c+':'+Math.round(hit.conf)});
+        if(verdict!=='diff' || !hit) continue;
         c.ocrSuspect=true;
         const k=l.ranges.filter(([a])=>a<i).length;
         l.ranges.splice(k,0,[i,i+1]);
