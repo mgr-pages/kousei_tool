@@ -1,6 +1,6 @@
 # 無作為生成試験
 
-リポジトリ直下で実行する。時間がかかるため suite.sh からは呼ばない。開発用の種は 1〜20 と 141〜180 に限る。検証用は別の出力先に分ける。
+リポジトリ直下で実行する。時間がかかるため suite.sh からは呼ばない。開発用の種は 1〜20、141〜180、301〜340 に限る。検証用は別の出力先に分ける。
 
 ```sh
 npm ci
@@ -44,3 +44,14 @@ node test/gen/check.cjs out/reflow --json out/reflow.json
 ```
 
 各頁に折り返しを変える挿入または削除と、後続の2段落を動かす見出しの追加または削除を入れる。正解は各頁2件。折り返し（reflow）と段落の移動（move）は cause で親に結び付ける。縦組みは横書きフォントを1字ずつ置き、枠内の黒い記号と鉛筆の線はスキャン画像にだけ加える。
+
+## 赤字の組（301〜400）
+
+```sh
+python3 test/gen/make.py out/red/dev 301 40 --mode scan
+python3 test/gen/make.py out/red/val 361 40 --mode scan
+```
+
+奇数種は乗算、偶数種は不透明。truth.json の pen.mode は multiply または opaque、pen.width はページ共通の線幅（pt）。341〜360 は上の生成範囲から外している。
+
+cause が null の直しはすべて赤字。after が expected と同じなら反映、before と同じなら直し忘れ、それ以外は直し間違い。税込額の連動・行移動・折り返しは派生分として集計から除く。

@@ -187,6 +187,23 @@
     return { O: o, core, pen, pr };
   };
 
+  // 赤のすぐ脇まで見える紙（灰色）。cleanScan は赤の芯の周り（RED_NEAR）を紙の色で塗るので、赤い線の脇の黒い字まで消える。
+  // 赤いインクは色のうち赤の成分では紙とほとんど変わらないので、赤みのある画素は赤の成分で見れば、黒い字だけが残る。
+  // 赤の芯そのもの（黒が下にあっても見えない所）だけを紙の色にする。
+  PC.RED_EDGE = 3;
+  PC.dropRed = (W, O, core) => {
+    const { w, h, d } = W, out = PC.gray(O), g = PC.gray(W), near = morph(core, w, h, 'dilate', PC.RED_NEAR, PC.RED_NEAR);
+    const hr = new Float64Array(256), hg = new Float64Array(256); let m = 0;
+    const ink = PC.inkMask(O);
+    for (let i = 0; i < near.length; i++) if (!ink[i] && !near[i]) { hr[d[i * 4]]++; hg[g[i]]++; m++; }
+    const tint = m ? pctHist(hr, m, 50) - pctHist(hg, m, 50) : 0;
+    for (let i = 0; i < near.length; i++) if (near[i] && !core[i]) {
+      const r = d[i * 4], q = Math.max(d[i * 4 + 1], d[i * 4 + 2]);
+      out[i] = Math.max(0, Math.min(255, r > q ? Math.max(g[i], r - tint) : g[i]));
+    }
+    return out;
+  };
+
   // ---- 色合わせ ----
   // 文字のブロックの範囲
   function region(blks, w, h) {

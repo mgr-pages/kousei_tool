@@ -2,6 +2,7 @@
 import argparse
 from functools import lru_cache
 import json
+import math
 import random
 import re
 from pathlib import Path
@@ -222,15 +223,16 @@ def similar(page, font, ch):
 
 
 def edit(page, seed, r):
+    red_set = 301 <= seed <= 400
     changes = page['changes'] = []
     candidates = []
     for k,b in enumerate(page['blocks']):
         b['new'] = [a[:] for a in b['rows']]
-        if b['kind']!='図':
+        if b['kind']!='図' and not (red_set and b['kind']=='見出し'):
             # 表の先頭行と最初の段落は保存
             candidates.extend((k,i) for i in range(int(b['kind']!='見出し'),len(b['rows'])))
     r.shuffle(candidates)
-    count = 0 if seed%8==0 else r.randint(1,6)
+    count = 0 if not red_set and seed%8==0 else r.randint(1,6)
     structural = set()
     reserved = set()
     for k,i in candidates:
@@ -243,8 +245,13 @@ def edit(page, seed, r):
         cols = b.get('cols',[0])
         j = r.choice([a for a,v in enumerate(cols) if v!=5])
         s = old[j]
-        red = bool(r.randrange(2))
-        good = r.random()>=.15 if red else None
+        if red_set:
+            red = True
+            good = r.random() < .5
+            wrong = not good and r.random() >= .7
+        else:
+            red = bool(r.randrange(2))
+            good = r.random()>=.15 if red else None
         options = ['insert','delete']
         if cols[j]==0:
             options += ['word']*3
@@ -257,7 +264,12 @@ def edit(page, seed, r):
         if cols[j]==4:
             options = ['digit']*3+(['transpose'] if pairs else [])
         if b['kind']=='表' and k not in structural and i+1<len(b['rows']) and (k,i+1) not in reserved:
-            options += ['rowAdd','rowDelete','rowSwap']
+            # 行操作には別の字への置換がない。
+            rows = ['rowAdd','rowDelete','rowSwap']
+            if not red_set:
+                options += rows
+            elif not wrong and r.random() < .05:
+                options = rows
         op = r.choice(options)
         parent = len(changes)+1
 
@@ -284,9 +296,11 @@ def edit(page, seed, r):
         pos = r.randrange(len(s))
         end = pos+1
         if op=='digit':
-            pos = r.choice(digits)
+            lookalikes = {'0':'689','6':'0895','8':'0693','9':'068','3':'8','1':'7','7':'1','5':'6'}
+            close = [a for a in digits if s[a] in lookalikes] if red_set else []
+            pos = r.choice(close or digits)
             end = pos+1
-            val = str((int(s[pos])+r.randint(1,9))%10)
+            val = r.choice(lookalikes[s[pos]]) if close else str((int(s[pos])+r.randint(1,9))%10)
         elif op=='transpose':
             pos = r.choice(pairs)
             end = pos+2
@@ -304,13 +318,18 @@ def edit(page, seed, r):
             val = r.choice('青波灯' if not digits else '12345')
         else:
             val = ''
-        if 181 <= seed <= 220 and op in ('word', 'digit') and pos < end and r.randrange(2):
+        if (181 <= seed <= 220 or red_set) and op in ('word', 'digit') and pos < end and (r.randrange(3)==0 if red_set else r.randrange(2)):
             at = r.randrange(pos, end)
             candidate = similar(page, b['font'], s[at])
             if candidate is not None:
                 op, pos, end, val = 'similar', at, at+1, candidate
         actual = val
-        if good is False:
+        if red_set and not good:
+            actual = s[pos:end]
+            if wrong:
+                pool = '0123456789' if digits else '霞空花'
+                actual = r.choice([ch for ch in pool if ch not in (actual, val)])
+        elif good is False:
             actual = s[pos:end] if r.randrange(2) else ('霞' if not digits else str((int(val or 0)+2)%10))
             if actual==val:
                 actual = s[pos:end]
@@ -386,18 +405,70 @@ def locate(page):
                 before=tail[0][1],after=tail[1][1],pdf=union(tail[0][0]) or e['pdf'],output=union(tail[1][0]) or e['output']))
 
 
+def pen_stroke(c, r):
+    def stroke(x1, y1, x2, y2):
+        n = max(3, math.ceil(math.hypot(x2-x1,y2-y1)/7))
+        path = c.beginPath()
+        path.moveTo(x1,y1)
+        for i in range(1,n):
+            path.lineTo(x1+(x2-x1)*i/n, y1+(y2-y1)*i/n+r.uniform(-.32,.32))
+        path.lineTo(x2,y2)
+        c.drawPath(path)
+
+    return stroke
+
+
+def pen_mark(c, r, stroke, style, a, z, y, height):
+    if style=='丸':
+        rx = max(2,(z-a)/2+r.uniform(-.5,2))
+        ry = height*r.uniform(.34,.62)
+        path = c.beginPath()
+        for i in range(33):
+            angle = i*math.pi/16
+            x = (a+z)/2+rx*math.cos(angle)+r.uniform(-.22,.22)
+            v = y+ry*math.sin(angle)+r.uniform(-.22,.22)
+            (path.lineTo if i else path.moveTo)(x,v)
+        c.drawPath(path)
+    elif style=='1行追加':
+        stroke(a-4,y-3,a,y)
+        stroke(a,y,a-4,y+3)
+    elif style=='入れ替え':
+        c.bezier(a,y+7,a-16,y+7,a-16,y-7,a,y-7)
+    elif style!='引出':
+        variant = r.choice(['single','double','slash'])
+        if variant=='slash':
+            stroke(a-1,y-height*.4,z+1,y+height*.4)
+        else:
+            for dy in ([-1.3,1.3] if variant=='double' else [0]):
+                stroke(a-1,y+dy,z+1,y+dy+r.uniform(-.7,.7))
+
+
 def markup(page,c,r):
+    red_set = 301 <= page['seed'] <= 400
+    if red_set:
+        mode = 'multiply' if page['seed']%2 else 'opaque'
+        page['pen'] = dict(mode=mode,width=r.uniform(.6,2))
+        if mode=='multiply':
+            c.setBlendMode('Multiply')
+        c.setLineCap(1)
+        c.setLineJoin(1)
+        line = pen_stroke(c,r)
+    else:
+        line = c.line
     for e in page['changes']:
         if not e['red']:
             continue
         a,t,z,u = e['pdf']
         y = page['h']-(t+u)/2
         style = e['instruction']
-        color = (r.uniform(.7,1),r.uniform(0,.16),r.uniform(0,.18))
+        color = ((r.uniform(.75,.9),r.uniform(.05,.2),r.uniform(.05,.2)) if red_set else
+                 (r.uniform(.7,1),r.uniform(0,.16),r.uniform(0,.18)))
         c.setStrokeColorRGB(*color)
         c.setFillColorRGB(*color)
-        c.setLineWidth(r.uniform(.55,1.6))
-        if style=='丸':
+        c.setLineWidth(page['pen']['width'] if red_set else r.uniform(.55,1.6))
+        if red_set:
+            pen_mark(c,r,line,style,a,z,y,u-t)
+        elif style=='丸':
             c.ellipse(a-2,y-7,z+2,y+7)
         elif style=='1行追加':
             c.lines([(a-4,y-3,a,y),(a,y,a-4,y+3)])
@@ -412,7 +483,7 @@ def markup(page,c,r):
         if style=='引出' or e['kind'].startswith('row'):
             tx = r.choice([3,page['w']-page['margin']+2])
             ty = min(page['h']-12,max(6+8*((len(label)-1)//4),y+r.uniform(-29,29)))
-            c.line(a if tx<a else z,y,tx,ty)
+            line(a if tx<a else z,y,tx,ty)
         c.setFont('ipag',7)
         for n in range(0,len(label),4):
             c.drawString(tx,ty-8*(n//4),label[n:n+4])

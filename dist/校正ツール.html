@@ -2118,7 +2118,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   };
 
   // 赤字から「どこを指しているか」を取り出す。引き出し線(行を突き抜けるだけの線・行間を走る線)は指示とみなさない
-  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S) => {
+  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S, ghosts = []) => {
     const used = new Uint8Array(W * H), out = [];
     const center = t => [Math.floor((t.box[0] + t.box[2]) / 2), Math.floor((t.box[1] + t.box[3]) / 2)];
     const px = pt => Math.max(1, Math.round(pt * scale));
@@ -2139,14 +2139,18 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const [x, y] = center(t), [l, top, r, bottom] = t.box;
         if (x >= box[0] && x < box[2] && y >= box[1] && y < box[3] && area >= 0.25 * (r - l) * (bottom - top)) targets.push({ x, y, k });
       });
+      ghosts.forEach(g => {   // 赤で消えた字の位置も、囲みの中の字として数える
+        const [x, y] = center(g), [l, top, r, bottom] = g.box;
+        if (x >= box[0] && x < box[2] && y >= box[1] && y < box[3] && area >= 0.25 * (r - l) * (bottom - top)) targets.push({ x, y, g });
+      });
       if (!targets.length && !iblocks.some(b => PC.ov(b.box, box))) continue;
       const hm = cv.Mat.zeros(H, W, cv.CV_8UC1); cv.drawContours(hm, cnts, i, new cv.Scalar(255), -1);
       const hole = PC.fromMat(hm); hm.delete();
       // 囲みの芯を拾う幅は通常のペン線幅を含む2.5ptまで。内側の文字から離れた線は囲みに含めない。
       const ring = morph(hole, W, H, 'dilate', windowOf(5), windowOf(5)), er = morph(hole, W, H, 'erode', windowOf(2.2), windowOf(2.2));
       for (let k = 0; k < ring.length; k++) ring[k] = ring[k] && !er[k] && rm[k] ? 255 : 0;
-      const inside = new Set(targets.filter(({ x, y }) => hole[y * W + x]).map(t => t.k));
-      if (inside.size) { out.push({ kind: 'tokens', toks: inside, how: '囲み', box }); for (let k = 0; k < ring.length; k++) if (ring[k]) used[k] = 255; }
+      const within = targets.filter(({ x, y }) => hole[y * W + x]), inside = new Set(within.filter(t => !t.g).map(t => t.k)), lost = within.filter(t => t.g).map(t => t.g);
+      if (within.length) { out.push({ kind: 'tokens', toks: inside, ghosts: lost, how: '囲み', box }); for (let k = 0; k < ring.length; k++) if (ring[k]) used[k] = 255; }
       let hn = 0; for (const v of hole) if (v) hn++;
       for (const b of iblocks) {
         let o = 0; for (let y = b.box[1]; y < b.box[3]; y++) for (let x = b.box[0]; x < b.box[2]; x++) if (hole[y * W + x]) o++;
@@ -2182,20 +2186,20 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         // 行の中央から外れた位置(字の上端・下端付近)を通る細い線は、取り消し線ではなく引き出し線とみなす
         const thin = v ? gxMax - gxMin + 1 : gyMax - gyMin + 1, midOff = v ? (gx.reduce((p, q) => p + q, 0) / gx.length - (x0 + x1) / 2) : (gy.reduce((p, q) => p + q, 0) / gy.length - (y0 + y1) / 2);
         if (thin <= 0.25 * h && cExt > h && Math.abs(midOff) > 0.2 * h) continue;
-        const hit = new Set(), tol = cExt <= 0.6 * h ? Math.floor(0.3 * h) : 0;
+        const hit = new Set(), lost = [], tol = cExt <= 0.6 * h ? Math.floor(0.3 * h) : 0;
         // 短い斜線(1〜2字を斜めに消す線)は、字の端をかすめても当たるよう、行の幅いっぱいで判定する
         const across = v ? gxMax - gxMin + 1 : gyMax - gyMin + 1, slash = across >= 0.5 * h && cExt <= 3 * h, lo = slash ? 0 : 0.2, hi = slash ? 1 : 0.8;
-        for (const k of l.toks) {
-          const [tx0, ty0, tx1, ty1] = toks[k].box; let r0, r1, c0, c1;
+        for (const k of [...l.toks, ...(l.ghosts || [])]) {
+          const g = typeof k === 'object', [tx0, ty0, tx1, ty1] = (g ? k : toks[k]).box; let r0, r1, c0, c1;
           if (v) { r0 = Math.max(0, ty0 - y0 - tol); r1 = ty1 - y0 + tol; c0 = Math.trunc(tx0 - xs0 + lo * (tx1 - tx0)); c1 = Math.trunc(tx0 - xs0 + hi * (tx1 - tx0)); }
           else { r0 = Math.trunc(lo * h); r1 = Math.trunc(hi * h); c0 = Math.max(0, tx0 - xs0 - tol); c1 = tx1 - xs0 + tol; }
           r1 = Math.min(r1, reg.h); c1 = Math.min(c1, reg.w); let cnt = 0;
           for (let y = r0; y < r1 && cnt < 3; y++) for (let x = Math.max(0, c0); x < c1; x++) if (cc.lab[y * reg.w + x] === j) cnt++;
-          if (cnt >= 3) hit.add(k);
+          if (cnt >= 3) { if (g) lost.push(k); else hit.add(k); }
         }
-        if (hit.size) {
+        if (hit.size || lost.length) {
           // 細い線は、同じ行で途切れた続きとまとめ、まとめて行のほぼ全長にわたれば引き出し線の可能性として示すため、行と長さを記録しておく
-          out.push({ kind: 'tokens', toks: hit, how: '取消線・書込み', box: [gxMin, gyMin, gxMax, gyMax], thin: thin <= 0.25 * h, li, vert: v, span: v ? y1 - y0 : x1 - x0, h });
+          out.push({ kind: 'tokens', toks: hit, ghosts: lost, how: '取消線・書込み', box: [gxMin, gyMin, gxMax, gyMax], thin: thin <= 0.25 * h, li, vert: v, span: v ? y1 - y0 : x1 - x0, h });
           for (let q = 0; q < gx.length; q++) used[gy[q] * W + gx[q]] = 255;
         }
       }
@@ -2243,7 +2247,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       }
       return res;
     };
-    for (const l of lines.filter(l => !l.vert)) {
+    for (const l of lines.filter(l => !l.vert && l.toks.length)) {
       const [x0, y0, x1, y1] = l.box, h = y1 - y0, xa = Math.max(0, x0 - h);   // 行頭・行末の挿入のため左右に1字分広げる
       const below = [y1 - Math.trunc(0.15 * h), y1 + Math.trunc(0.9 * h)], above = [Math.max(0, y0 - Math.trunc(0.9 * h)), y0 + Math.trunc(0.15 * h)];
       const rb = PC.sub(free, W, xa, below[0], x1 + h, below[1], H), found = apexes(rb.a, rb.w, rb.h, h).map(([ax, ay]) => [ax, below[0] + ay]);
@@ -2467,6 +2471,23 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     // 赤字の形を読むための赤: 色相が赤のはっきりした画素だけ(にじみまで含めると線が太り、くさびの形などが崩れる)
     const pen = new Uint8Array(n); for (let i = 0; i < n; i++) pen[i] = hsv[i] && !pr[i] ? 255 : 0;
     return { O: o, core, pen, pr };
+  };
+
+  // 赤のすぐ脇まで見える紙（灰色）。cleanScan は赤の芯の周り（RED_NEAR）を紙の色で塗るので、赤い線の脇の黒い字まで消える。
+  // 赤いインクは色のうち赤の成分では紙とほとんど変わらないので、赤みのある画素は赤の成分で見れば、黒い字だけが残る。
+  // 赤の芯そのもの（黒が下にあっても見えない所）だけを紙の色にする。
+  PC.RED_EDGE = 3;
+  PC.dropRed = (W, O, core) => {
+    const { w, h, d } = W, out = PC.gray(O), g = PC.gray(W), near = morph(core, w, h, 'dilate', PC.RED_NEAR, PC.RED_NEAR);
+    const hr = new Float64Array(256), hg = new Float64Array(256); let m = 0;
+    const ink = PC.inkMask(O);
+    for (let i = 0; i < near.length; i++) if (!ink[i] && !near[i]) { hr[d[i * 4]]++; hg[g[i]]++; m++; }
+    const tint = m ? pctHist(hr, m, 50) - pctHist(hg, m, 50) : 0;
+    for (let i = 0; i < near.length; i++) if (near[i] && !core[i]) {
+      const r = d[i * 4], q = Math.max(d[i * 4 + 1], d[i * 4 + 2]);
+      out[i] = Math.max(0, Math.min(255, r > q ? Math.max(g[i], r - tint) : g[i]));
+    }
+    return out;
   };
 
   // ---- 色合わせ ----
@@ -6635,6 +6656,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   'use strict';
   // 判断の幅はどれもページで測った散らばり（mad）の倍数。9倍＝ふつうの揺れでは起きない、の意味でそろえる。
   const KEEP=9, DRIFT=.5;
+  // 赤にかかった字を成果物の字と言い切る基準：見える所での合い方の、見本帳の似た字との差（lead）と、ふだんからの外れ（far）。
+  // 架空の種（301〜340 と a・c・検証用）の赤にかかった字 1714字（同じ 1544・違う 170）で、同じ字の 1142字（74%）が満たす。違う字で
+  // 満たしたのは、行の対応を取り違えた所の「1」1字だけ（字そのものは同じ）。.4 では「9→5」を同じとした例が1字あった（差 .44）。
+  const LEAD=.5, SURE=5, WEIGHT=.4;
   const median = a => a.sort((x,y)=>x-y)[a.length>>1];
   const shift = (box,x,y) => box.map((v,i)=>v+(i%2?y:x));
 
@@ -6807,8 +6832,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   }
 
   function locate(d) {
-    // 赤を消した紙は、赤の芯の周り（PC.RED_NEAR）を紙の色で塗ってある。塗った所は紙の字が見えないので比べない。
-    d.zone=PC.morph(d.core,d.w,d.h,'dilate',PC.RED_NEAR||7,PC.RED_NEAR||7);
+    // 赤の芯とそのすぐ脇（PC.RED_EDGE）は紙の字が見えないので比べない。near は、読み（紙の字は何か）を言い切ってよいかを決める
+    // ときに使う広めの幅（PC.RED_NEAR）。同じかどうかより、どの字かを当てるほうが赤の影響を受けやすい（「161」を「131」と読んだ）。
+    d.zone=PC.morph(d.core,d.w,d.h,'dilate',PC.RED_EDGE||3,PC.RED_EDGE||3);
+    d.near=PC.morph(d.core,d.w,d.h,'dilate',PC.RED_NEAR||7,PC.RED_NEAR||7);
     const lines=sections(group(d),d);
     // 区切った部分の境目の字の割り振り：対応のない字（紙の字の認識で対応が取れなかった字）は、上の sections では
     // 前の部分に付けている。組み直しで成果物の1行が紙の2行にまたがると、紙では次の行の頭にある字が前の部分に入り、
@@ -7136,8 +7163,63 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       }
       return cache.get(k);
     };
+    // 同じ字幅の字がほかにない字（「，」「／」「m」など）の比べ相手：同じ書体・大きさの、字幅の違う字を、字の中心をそろえて置く。
+    const spares=new Map();
+    function spare(ch) {
+      const [x,y,z,b]=ch.box, W=z-x, H=b-y, k=key(ch)+'|'+W+'|'+H;
+      if(!spares.has(k)) {
+        const list=[];
+        for(const g of faces.get(ch.font)) {
+          if(g.size!==ch.size || g.c===ch.c || list.some(v=>v.c===g.c)) continue;
+          const [u,v,r,t]=g.box, off=Math.round((r-u-W)/2);
+          let ground=0;
+          for(let j=v;j<t;j++) for(let i=u;i<r;i++) ground=Math.max(ground,render[j*w+i]);
+          const patch=new Float32Array(W*H).fill(ground);
+          for(let j=0;j<Math.min(H,t-v);j++) for(let i=0;i<W;i++) if(i+off>=0 && i+off<r-u) patch[j*W+i]=render[(v+j)*w+u+i+off];
+          list.push({c:g.c,patch});
+        }
+        spares.set(k,list);
+      }
+      return spares.get(k);
+    }
+    // 赤にかかった字が、見える所だけで成果物の字と言い切れる度合い。見本帳の似た字それぞれについて、紙との合い方の差を、
+    // 見える所での2つの字形の違い（1−似かた）で割り、いちばん小さいものを返す。見える所では区別がつかない字（似かたが1に近い）が
+    // あれば差はほぼ0になり、言い切れない。1に近いほど、どの字と比べても成果物の字だと言える。
+    function lead(ch,rivals,mask) {
+      const [x,y,z,b]=ch.box, W=z-x, H=b-y, seen=[];
+      for(let k=0;k<W*H;k++) if(!mask[k]) seen.push(k);
+      const n=seen.length, paper=new Float64Array(n), own=new Float64Array(n), pic=new Float64Array(n);
+      const cut=(out,img,w0,x0,y0,h0,patch)=>{
+        for(let k=0;k<n;k++) {
+          const X=x0+seen[k]%W, Y=y0+Math.floor(seen[k]/W);
+          out[k]=X<0 || Y<0 || X>=w0 || Y>=h0 ? (patch?255:0) : img[Y*w0+X];
+        }
+        return out;
+      };
+      const match=(p,q)=>{
+        let a=0,c=0,aa=0,cc=0,ac=0;
+        for(let k=0;k<n;k++) {a+=p[k]; c+=q[k]; aa+=p[k]*p[k]; cc+=q[k]*q[k]; ac+=p[k]*q[k];}
+        return (n*ac-a*c)/(Math.sqrt((n*aa-a*a)*(n*cc-c*c))||1);
+      };
+      cut(paper,scan,w,x+ch.at[0],y+ch.at[1],h); cut(own,render,w,x,y,h);
+      const best=(g,targets)=>{
+        const top=targets.map(()=>-1);
+        for(let j=-1;j<=1;j++) for(let i=-1;i<=1;i++) {
+          if(g.patch) cut(pic,g.patch,W,i,j,H,true); else cut(pic,render,w,g.box[0]+i,g.box[1]+j,h);
+          targets.forEach((t,k)=>{top[k]=Math.max(top[k],match(pic,t));});
+        }
+        return top;
+      };
+      const [self]=best(ch,[paper]);
+      let least=null;
+      for(const g of rivals) {
+        const [score,like]=best(g,[paper,own]), v=(self-score)/Math.max(.05,1-like);
+        if(least===null || v<least) least=v;
+      }
+      return least;
+    }
     for(const l of lines) for(const ch of l.chars) {
-      ch.rival=null;
+      ch.rival=null; ch.lead=null; ch.seen=0;
       // 赤で一部が隠れた字も、見える所が半分以上あれば見分ける（相関は隠れた画素を数えない）。
       // 候補の絞り込みの特徴も、紙で隠れた所を見本の側でも除いて比べる。
       if(!ch.at || ch.visible<.5) continue;
@@ -7152,7 +7234,13 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       const vecOf=g=>!mask?g.vec:g.patch?descriptor(g.patch,z-x,[0,0,z-x,b-y],0,0,6,mask)
         :descriptor(render,w,[g.box[0],g.box[1],g.box[0]+z-x,g.box[1]+b-y],0,0,6,mask);
       const near=[...book.values()].filter(g=>g.c!==ch.c)
-        .map(g=>({g,s:vecOf(g).reduce((t,v,i)=>t+v*vec[i],0)})).sort((a,b)=>b.s-a.s).slice(0,4);
+        .map(g=>({g,s:vecOf(g).reduce((t,v,i)=>t+v*vec[i],0)})).sort((a,b)=>b.s-a.s).slice(0,mask?12:4);
+      //   見える割合は、比べた位置（ch.at）で数え直す（行の位置から数えた visible とは少し違うことがある）
+      if(mask) {
+        ch.seen=1-mask.reduce((s,v)=>s+v,0)/mask.length;
+        ch.lead=lead(ch,near.length?near.map(v=>v.g):spare(ch),mask);
+      }
+      near.length=Math.min(near.length,4);
       for(const {g} of near) {
         const like=likeness(g.patch ? ch : own,g);
         if(like>.97) continue;
@@ -7253,6 +7341,20 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // 違う所を読む：成果物の同じ書体・大きさの字（紙と同じだけぼかしたもの）を並べて候補を描き、紙と比べる。
   // 候補は、違う範囲の字の1字置き換え・1字削除・1字追加・隣り合う2字の入れ替え。
   // 読み違いは読めないより悪いので、1位が2位にも「そのまま」にも、ページで測った見分けの幅以上に勝つときだけ読めたとする。
+  // 赤にかかる所の読み text（範囲 [lo,hi) の紙の字の並び）を言い切ってよいか。読みの候補は1字の変化だけなので、正しい候補がない
+  // （2字以上違う）ことがある。ふつうはどの候補も小窓で合わずに落ちるが、赤にかかる所は小窓で見ないので、似た候補が残る
+  // （「161」が「31」になった所で、取り消し線の下を「131」と読んだ）。読んだ字を1字ずつほかの字に替えた並びとも比べ、どれにも
+  // need 以上の差で勝つときだけよいとする（替えても差が出ない字は、比べる窓の外にあって確かめられていない）。
+  // 読みの物差しを測ってあるのは6字まで（MAXM）なので、それより長い並びは言い切らない。
+  function decided(read,l,lo,hi,text,need) {
+    if(!text.length) return true;
+    if(text.length>6) return false;
+    const c0=l.chars[Math.min(lo,l.chars.length-1)], book=[...(read.atlas.get(c0.font+'|'+c0.size)?.keys()||[])], mine=text.join('');
+    const others=text.flatMap((t,i)=>book.filter(g=>g!==t).map(g=>[...text.slice(0,i),g,...text.slice(i+1)].join('')));
+    const found=read.hypotheses(l,lo,hi,[mine,...others],true).filter(v=>v.kind==='外の仮説'), own=found.find(v=>v.to===mine);
+    return !!own && !found.some(v=>v!==own && own.score-v.score<need);
+  }
+
   function reader(e,lines,measure=inkMetric(e,[])) {
     const {w,h,render,scan,zone}=e, atlas=new Map(), images=new Map();
     // 字の枠に入らない描画のインク（表の罫線・囲み・図）。候補は字だけを描くので、比べる所から外す
@@ -7693,8 +7795,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       for(const ch of l.chars) {
         const cdx=charShift(l,ch);
         const [x,y,z,b]=shift(ch.box,cdx,l.dy);
-        let masked=0;
-        for(let j=y;j<b;j++) for(let i=x;i<z;i++) masked+=!!zone[j*w+i];
+        let masked=0, close=0;
+        for(let j=y;j<b;j++) for(let i=x;i<z;i++) {masked+=!!zone[j*w+i]; close+=!!d.near[j*w+i];}
+        ch.open=1-close/Math.max(1,(z-x)*(b-y));
         ch.hidden=masked>0;
         ch.visible=1-masked/Math.max(1,(z-x)*(b-y));
         let best=-1;
@@ -7703,10 +7806,21 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           if(v>best) {best=v; ch.at=[cdx+i,l.dy+j];}
         }
         ch.error=1-best;
+        let paper=0, picture=0;
+        if(ch.at) for(let j=ch.box[1];j<ch.box[3];j++) for(let i=ch.box[0];i<ch.box[2];i++) {   // 位置の決まらない字（紙の端など）は測らない
+          const k=(j+ch.at[1])*w+i+ch.at[0];
+          if(i+ch.at[0]<0 || i+ch.at[0]>=w || k<0 || k>=w*h || zone[k]) continue;
+          paper+=255-scan[k]; picture+=255-render[j*w+i];
+        }
+        ch.mass=picture>0?paper/picture:null;
       }
     }
     discriminate(e,lines);
     const reference=lines.filter(l=>l.fit>=level.mid-2*level.mad && !l.alternatives.length && !l.chars.some(c=>c.hidden));
+    // 線の太さ：字のインクの量の、紙と成果物の比（ページのふだんの比で割り、2を底とする対数で表す）。形が同じでも、太字にした字は
+    // 比が下がる（太字の見出しで −.46〜−.72。赤にかからない字の99%は ±.35 に収まる）。
+    const masses=reference.flatMap(l=>l.chars).map(c=>c.mass).filter(v=>v>0), usualMass=masses.length?median(masses):null;
+    const weight=c=>usualMass && c.mass>0?Math.log2(c.mass/usualMass):0;
     const measure=inkMetric(e,reference);
     const squares=reference.flatMap(l=>{
       const [x,y,z,b]=l.box, side=b-y;
@@ -7810,8 +7924,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if(X>=0 && Y>=0 && X<w && Y<h && render[j*w+i]<190) expect[Y*w+X]=1;
       }
     }
+    //   説明できないインクは「違う」と言う側の証拠なので、赤のすぐ脇（赤い書き込みに重なった鉛筆書きの切れ端など）は数えない。
     const ink=new Uint8Array(w*h);
-    for(let i=0;i<ink.length;i++) ink[i]=!zone[i] && scan[i]<165?1:0;
+    for(let i=0;i<ink.length;i++) ink[i]=!d.near[i] && scan[i]<165?1:0;
     // 紙のにじみ・ぼけの幅は解像度などで変わる。確かに見つかった行で、予想のインクから何画素広げれば
     // 紙のインクのほとんどを覆えるかを測り、その幅を使う。
     let spread=2, grown=expect;
@@ -7980,6 +8095,10 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         // 赤にかかる字：見える所（半分以上）が別の字に合うなら「違う」の証拠になる（相関も候補の特徴も隠れた画素を除いて比べる）。
         // 「同じ」の証拠にはしない（隠れた所に濁点や画の違いがあるかもしれない）。丸で囲んだ字は、囲みの縁が字の枠にかかる。
         if(c.hidden) {
+          //   見える所が半分以上あり、合い方がふだんどおりで、見本帳のどの字と比べても成果物の字だと言え、線の太さも変わらないときは、
+          //   「同じ」と確かめられた字とする（字が同じでも、太字にする指示は反映されていることがある）。
+          c.sure=c.visible>=.5 && c.seen>=.5 && c.error<1 && c.lead!==null && c.lead>=LEAD && farness(c)<=SURE && Math.abs(weight(c))<=WEIGHT;
+          if(c.sure) {c.far=farness(c); continue;}
           causes.add('hidden');
           // 見分けの幅（rank）は全部見える字で測ったものなので、見える所だけの比べでは、合い方自体がふだんから外れていること（far）も要る。
           if(c.visible>=.5 && c.error<1 && m!==null && m<0 && farness(c)>9) mark(i);
@@ -8003,8 +8122,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if((l.drift!==null && l.drift>DRIFT) || l.outOfOrder) causes.add('drift');
       // 違う範囲に続く赤で隠れた字は、同じとも確かめられていないので範囲に含める（隠れた字の所で字が足された・消えたことがある）。
       for(const r of l.ranges) {
-        while(r[0]>0 && l.chars[r[0]-1].hidden) r[0]--;
-        while(r[1]<l.chars.length && l.chars[r[1]].hidden) r[1]++;
+        while(r[0]>0 && l.chars[r[0]-1].hidden && !l.chars[r[0]-1].sure) r[0]--;
+        while(r[1]<l.chars.length && l.chars[r[1]].hidden && !l.chars[r[1]].sure) r[1]++;
       }
       l.ranges.sort((a,b)=>a[0]-b[0]);
       l.ranges=l.ranges.reduce((t,r)=>{const q=t.at(-1); if(q && r[0]<=q[1]) q[1]=Math.max(q[1],r[1]); else t.push(r); return t;},[]);
@@ -8015,7 +8134,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     // 読みの物差し：確かに同じ行で、1字の範囲を「違う」と仮定して読ませ、そのままの合い方と、
     // 2位（正しくない候補のうち最もよいもの）との差を測る。
-    const read=reader(e,lines,measure); verify.read=read; const sameLines=lines.filter(l=>l.status==='same' && l.chars.length>=2);
+    const read=reader(e,lines,measure); verify.read=read; const sameLines=lines.filter(l=>l.status==='same' && l.chars.length>=2 && !l.chars.some(c=>c.hidden));
     const idScores=[], gaps=[];
     for(let k=0;k<sameLines.length && idScores.length<40;k+=Math.max(1,Math.floor(sameLines.length/40))) {
       // 差は、正しい読みを見本帳の字で描いたもの（外の仮説で同じ字）と、正しくない候補のうち最もよいものとの差で測る
@@ -8134,7 +8253,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       if(globalThis.window?.__pcDebugLines) Object.assign(r,{secText:second?second.kind+':'+second.text:null,need});
       // 赤の書き込みで大半が隠れた字は読まない（隠れた字の代わりに「何もない」が合ってしまう）。取り消し線のように
       // 字の一部にかかるだけなら、候補の違いは見える所に出る（見えない所でしか違わなければ「2位と差がない」で落ちる）。
-      if(l.chars.slice(Math.max(0,a-1),Math.min(l.chars.length,b+1)).some(c=>c.hidden && !(c.visible>=.5))) r.why='赤で隠れている';
+      if(l.chars.slice(Math.max(0,a-1),Math.min(l.chars.length,b+1)).some(c=>c.open<.5)) r.why='赤で隠れている';
       // 1位が、窓の中では「そのまま」と同じ字の並びになる候補（窓の外だけを変える候補）なら、「そのまま」として扱う。
       else if(top.kind==='same' || top.text===id.text) {
         r.why='そのままが最もよい';
@@ -8154,9 +8273,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           dbg?.push([c.c+'>'+v.to,lv&&+lv.mid.toFixed(3),lv&&+lv.mad.toFixed(3),g==null?null:+g.toFixed(3)]);
           return g!==null && g>=lv.mid-2*lv.mad;
         });
-        if(!l.chars.slice(a,b).some(c=>c.hidden) && top.score>=floor(l,a,b,b-a) &&
+        if(!l.chars.slice(a,b).some(c=>c.open<1) && top.score>=floor(l,a,b,b-a) &&
           (top.score-(second?.score??-1)>=need || (r.byPair=pairs())) && top.inkSquares.every(v=>squareFar(v)<=13.139815230550873)) r.confirmed=true;
-        if(globalThis.window?.__pcDebugLines) r.fail=[l.chars.slice(a,b).some(c=>c.hidden)?'hid':'',top.score<floor(l,a,b,b-a)?'floor':'',
+        if(globalThis.window?.__pcDebugLines) r.fail=[l.chars.slice(a,b).some(c=>c.open<1)?'hid':'',top.score<floor(l,a,b,b-a)?'floor':'',
           top.score-(second?.score??-1)<need?'gap':'',top.inkSquares.every(v=>squareFar(v)<=13.139815230550873)?'':'sq'].filter(Boolean).join('+');
       }
       else if(top.score<floor(l,a,b,Math.max(b-a,[...(top.to||'')].length))) r.why='どの候補も合わない';
@@ -8165,6 +8284,9 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
       // 3e-3 の参考行の小窓の99.9%点。候補間の差が十分でも局所的な不一致を残さない。
       else if(!top.inkSquares.every(v=>squareFar(v)<=13.139815230550873))
         r.why='小窓で合わない';
+      const text=edited.slice(lo,hi+edited.length-cs.length);
+      if(!r.why && l.chars.slice(Math.max(0,lo-1),Math.min(l.chars.length,hi+1)).some(c=>c.open<1) && !decided(read,l,lo,hi,text,need))
+        r.why='赤の下の字を決められない';
       r.ok=!r.why;
       if(globalThis.window?.__pcDebug) r.top=list.slice(0,6).map(v=>[v.kind,v.to,v.text,+v.score.toFixed(3),v.dx,v.dy]).concat([['id',id.dx,id.dy,+id.score.toFixed(3)],['level',+idLevel.mid.toFixed(3),+idLevel.mad.toFixed(3),+gapLevel.mid.toFixed(3),+readLevel.mid.toFixed(3),+readLevel.mad.toFixed(3)],['levelFor',...(lv=>[+lv.mid.toFixed(3),+lv.mad.toFixed(3)])(readLevelFor(Math.max(b-a,[...(top.to||'')].length)))],['floor',floor.last||null],['by',...selfBy.map(v=>v.length?+distribution(v).mid.toFixed(3)+'/'+(+distribution(v).mad.toFixed(3)):null)]]);
       return r;
@@ -8521,11 +8643,12 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
   // 指示に使われなかった赤字のまとまり(注記・印鑑など)
   //   書き込みの字の間(全角の空き)でまとまりが分かれないよう、横に広めに膨らませてまとめる。
   //   丸の中に字がある印鑑(閉じた輪で、中に印刷の字がない)は stamp とする
-  function restBoxesOf(rm, used, w, h) {
+  //   ends（strokeEnds の結果）があるまとまりは loose とする（別の指示の近くにあっても、付随する線とはみなさない）
+  function restBoxesOf(rm, used, w, h, ends = null) {
     const rest = new Uint8Array(rm.length); for (let k = 0; k < rm.length; k++) rest[k] = rm[k] && !used[k] ? 1 : 0;
     const rc = PC.cc(PC.morph(rest, w, h, 'dilate', 45, 25), w, h), comps = new Map();
     for (let i = 0; i < rest.length; i++) if (rest[i]) { const l = rc.lab[i]; let c = comps.get(l); if (!c) comps.set(l, c = []); c.push(i); }
-    const out = [];
+    const out = [], loose = new Set((ends ? ends(rest) : []).map(i => rc.lab[i]));
     for (const [j, px] of comps) {
       if (px.length < 60) continue;
       const s = rc.st[j], b = [s.x0, s.y0, s.x1 + 1, s.y1 + 1];
@@ -8538,7 +8661,42 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         for (let k = 0; k < cn.size(); k++) { const c = cn.get(k); if (hi.intPtr(0, k)[3] >= 0 && cv.contourArea(c) >= 0.25 * bw * bh) stamp = true; c.delete(); }
         cm.delete(); cn.delete(); hi.delete();
       }
-      out.push({ box: b, px, stamp });
+      out.push({ box: b, px, stamp, loose: loose.has(j) });
+    }
+    return out;
+  }
+  // どの指示にも使われなかった赤い線のうち、端が、まだどの赤字も指していない字のすぐ脇（字の大きさの半分まで）で止まるものの、端の画素。
+  //   字の位置は行の照合から取る（表の列が縦組みの1行と読まれることがあるので、紙の行の枠は使わない）。
+  //   引き出し線を字の横で止めると、どの字にもかからない。指示箇所から続く線の切れ目（使った赤の隣、または同じ行で字1つ分以内に
+  //   ほかの指示がある）と、書き込みの側の端（ほかの赤が近くにある）は除く。
+  function strokeEnds(rest, used, w, h, verification, an) {
+    const cc = PC.cc(PC.morph(rest, w, h, 'dilate', 5, 5), w, h), px = Array.from({ length: cc.n }, () => []), out = [];
+    for (let i = 0; i < rest.length; i++) if (rest[i]) px[cc.lab[i]].push(i);
+    const chars = [];
+    for (const l of verification ? verification.lines : []) if (l.found && l.status !== 'vertical') for (const c of l.chars) if (c.c.trim()) {
+      const [dx, dy] = c.at || [l.dx, l.dy], box = c.box.map((v, i) => v + (i % 2 ? dy : dx)), size = Math.max(box[2] - box[0], box[3] - box[1]);
+      if (!an.some(a => ov(a.box, box))) chars.push({ box, size, v: !!l.vertical });
+    }
+    const far = (P, o) => { let b = o, d = -1; for (const i of P) { const v = (i % w - o % w) ** 2 + (Math.floor(i / w) - Math.floor(o / w)) ** 2; if (v > d) { d = v; b = i; } } return b; };
+    //   画素 i から r 画素以内に、条件に合う画素があるか
+    const around = (i, r, test) => {
+      const X = i % w, Y = Math.floor(i / w);
+      for (let y = Math.max(0, Y - r); y <= Math.min(h - 1, Y + r); y++) for (let x = Math.max(0, X - r); x <= Math.min(w - 1, X + r); x++) if (test(y * w + x)) return true;
+      return false;
+    };
+    for (let j = 1; j < cc.n; j++) {
+      const P = px[j]; if (P.length < 60) continue;
+      const a = far(P, P[0]), b = far(P, a), len = Math.hypot(a % w - b % w, Math.floor(a / w) - Math.floor(b / w));
+      for (const e of [a, b]) {
+        //   線には太さがあるので、端から線の太さまでの画素のうち、字にいちばん近いもので測る
+        const X = e % w, Y = Math.floor(e / w), t = P.length / len + 2, tip = P.filter(i => (i % w - X) ** 2 + (Math.floor(i / w) - Y) ** 2 <= t * t);
+        const c = chars.find(({ box: q, size }) => len >= 2 * size && P.length <= .5 * size * len &&
+          tip.some(i => Math.max(q[0] - i % w, i % w + 1 - q[2], 0) <= size / 2 && Math.max(q[1] - Math.floor(i / w), Math.floor(i / w) + 1 - q[3], 0) <= size / 2));
+        if (!c) continue;
+        const m = c.v ? [c.size / 2, c.size] : [c.size, c.size / 2];
+        if (an.some(a => ov(a.box, [X - m[0], Y - m[1], X + m[0] + 1, Y + m[1] + 1]))) continue;
+        if (!around(e, 6, i => used[i]) && !around(e, Math.round(c.size), i => rest[i] && cc.lab[i] !== j)) out.push(e);
+      }
     }
     return out;
   }
@@ -9190,6 +9348,26 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     return { stat, At, Bt, T, c0, moved, links };
   }
   // 既存の照合が結んだ赤字だけを、原稿側の位置で各部分に配る。
+  // 変わった所 o が、確かめられた字 s のすぐ隣か（同じ行で、字の半分まで）。k は行の高さの向き（縦組みは横）。
+  function beside(o, { box: b, v }) {
+    const k = v ? 0 : 1, size = b[k + 2] - b[k], away = [0, 1].map(i => Math.max(0, o[i] - b[i + 2], b[i] - o[i + 2]));
+    return Math.min(b[k + 2], o[k + 2]) - Math.max(b[k], o[k]) >= .5 * Math.min(size, o[k + 2] - o[k]) && Math.hypot(...away) <= size / 2;
+  }
+  // 赤字 box が、字 s にかかるか。PC.anchors が短い書き込みを字に当てる幅と同じく、字の大きさの3割までの脇（行の向きだけ）も含める。
+  const onChar = (box, { box: b, v }) => { const m = .3 * (v ? b[2] - b[0] : b[3] - b[1]); return ov(box, v ? [b[0], b[1] - m, b[2], b[3] + m] : [b[0] - m, b[1], b[2] + m, b[3]]); };
+  // 赤字 box がかかる確かめられた字と、そこから赤が途切れず続く隣の字（赤にかかって確かめられなかった字 weak も、続きとしてはたどる）。赤い印刷の上の取り消し線は細切れに拾われ、断片ごとに見ると
+  // 端の断片は変わらない字にだけかかる（「19,800」全体を消して「18,800」にする指示の、最後の「0」の上の断片）。
+  function redRun(settled, box) {
+    const run = new Set((settled || []).filter(s => !s.weak && onChar(box, s)));
+    for (const s of run) if (s.red) for (const t of settled) if (t.red && beside(t.box, s)) run.add(t);
+    return [...run];
+  }
+  // 赤字 box が、紙と成果物で同じと確かめられた字（settled）にだけかかり、変わった所（spots）に触れず、すぐ隣でもないか。
+  // このとき、赤字の所は直っていない。同じ候補に入った離れた変更に結ぶと、直し忘れが「変更あり」に隠れる。
+  function onSettled(box, settled, spots) {
+    const on = redRun(settled, box);
+    return on.length > 0 && !spots.some(o => ov(box, o) || on.some(s => beside(o, s)));
+  }
   function distributePaperHits(d) {
     if (!d.ch.some(c => c.parts)) return;
     d.ch = [...new Set(d.ch.flatMap(c => c.parts || [c]))];
@@ -9200,13 +9378,46 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         const overlap = c.parts.filter(p => ov(a.box, p.obox));
         const distance = ({ obox: b }) => Math.hypot(...[0, 1].map(i =>
           Math.max(0, a.box[i] - b[i + 2], b[i] - a.box[i + 2])));
-        const targets = overlap.length ? overlap : [c.parts.reduce((p, q) => distance(q) < distance(p) ? q : p)];
+        //   確かめられた字にかかる赤字は、そのすぐ隣の部品にだけ結ぶ（なければ結ばない）。ほかは最も近い部品に結ぶ
+        const on = redRun(c.settled, a.box);
+        const pool = overlap.length || !on.length ? c.parts : c.parts.filter(p => on.some(s => beside(p.obox, s)));
+        if (!pool.length) return [];
+        const targets = overlap.length ? overlap : [pool.reduce((p, q) => distance(q) < distance(p) ? q : p)];
         if (c.status && !a.printedLike && !KEEP.test(a.note || '')) for (const p of targets) {
           p.status = c.status; p.anchor = a; p.anchors = [a];
         }
         return targets;
       }))];
     }
+  }
+
+  // 赤で消えた字の位置。紙の赤とその周りは消してから字形を拾うので、太い取消線の下の字は文字枠ごと無くなり、赤字がどの字も
+  // 指していないことになる（同じ赤字の書き込みが隣の行の字に触れると、そちらが指示の場所になる）。行の照合で紙のどこにあるかが
+  // 分かっている字のうち、赤にかかり、文字枠の無いものを、位置だけの文字枠（ghost）として行に足す。高さのずれる行には足さず、
+  // 別の行にする（行の枠からはみ出した所の赤は数えられない）。
+  function lostUnderRed(ol, ot, verification) {
+    const rows = ol.map(l => ({ ...l })), ghosts = [];
+    for (const l of verification ? verification.lines : []) {
+      if (l.status === 'vertical' || !l.found || l.causes?.some(k => k === 'taken' || k === 'alternatives')) continue;
+      const mine = l.chars.filter(c => c.hidden && c.c.trim()).map(c => {
+        const [dx, dy] = c.at || [l.dx, l.dy];
+        return { box: [c.box[0] + dx, c.box[1] + dy, c.box[2] + dx, c.box[3] + dy], out: c.box };
+      }).filter(({ box: b }) => !ot.some(t => {
+        const x = Math.min(b[2], t.box[2]) - Math.max(b[0], t.box[0]), y = Math.min(b[3], t.box[3]) - Math.max(b[1], t.box[1]);
+        return x > 0 && y > 0 && x * y >= .3 * (b[2] - b[0]) * (b[3] - b[1]);
+      }));
+      for (const g of mine) {
+        //   縦組みの行（l.vertical）は、縦と横を入れ替えて同じに扱う
+        const v = !!l.vertical, i = v ? 1 : 0, k = v ? 0 : 1, size = g.box[k + 2] - g.box[k];
+        const tall = r => Math.min(g.box[k + 2], r.box[k + 2]) - Math.max(g.box[k], r.box[k]), away = r => Math.max(r.box[i] - g.box[i + 2], g.box[i] - r.box[i + 2], 0);
+        let row = null;
+        for (const r of rows) if (!!r.vert === v && tall(r) >= .8 * size && away(r) <= 2 * size && (!row || away(r) < away(row))) row = r;
+        if (!row) rows.push(row = { box: g.box.slice(), toks: [], vert: v });
+        row.box = row.box.slice(); row.box[i] = Math.min(row.box[i], g.box[i]); row.box[i + 2] = Math.max(row.box[i + 2], g.box[i + 2]);
+        (row.ghosts ||= []).push(g); ghosts.push(g);
+      }
+    }
+    return { rows, ghosts };
   }
 
   function verifiedChanges(ch, im, { lines, residual, unexplained }, sp, nc) {
@@ -9294,11 +9505,17 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     }
     const kept = [];
     //   字ごとの確かめ：赤に隠れず、別の字に読めず、合い方がふだんから外れていない字
-    const weak = (c, l) => l.chars.filter(x => touches(c, x.box, paper(l, x)) && !(!x.hidden && !x.read && x.far <= F));
+    const weak = (c, l) => l.chars.filter(x => touches(c, x.box, paper(l, x)) && !((!x.hidden || x.sure) && !x.read && x.far <= F));
     //   行の置き場所に問題がなく、確かめられない理由が字ごとのもの（見分けにくい字・赤で隠れた字）だけの行は、
     //   字ごとの確かめで足りる（行全体を確かめられないとすると、その行に触れる候補が行全体の項目になる）。
     const local = l => l.status === 'unknown' && l.causes.length > 0 && l.causes.every(k => k === 'margin' || k === 'hidden');
     const strong = (c, l) => (l.status === 'same' || (l.status === 'different' && !l.doubt) || local(l)) && !weak(c, l).length;
+    // 違いのある行で、違う範囲の外にあって、紙と成果物で同じと確かめられた字。同じ字が続いて、どれが増減したか決まらない所
+    // （r.wide）は、続きの字ぜんぶを違う範囲とみなす
+    const confirmed = (c, l) => {
+      const weakly = new Set(weak(c, l)), inside = new Set([...l.ranges.flatMap(([a, b]) => l.chars.slice(a, b)), ...ranges.filter(r => r.line === l).flatMap(r => r.wide || [])]);
+      return l.chars.filter(x => (!weakly.has(x) || x.hidden) && !inside.has(x) && touches(c, x.box, paper(l, x))).map(x => ({ box: paper(l, x), v: !!l.vertical, red: !!x.hidden, weak: weakly.has(x) }));
+    };
     const splitRanges = new Map(), lineParts = new Map(), outsideParts = [], byMove = new Map();
     function split(c, rows, ink) {
       const parts = [];
@@ -9375,7 +9592,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         } else outsideParts.push(Object.assign(part(ob, nb, [], [], inkHere, 'outside:' + o.length + ':' + n.length), { ink: inkHere }));
       }
       // 元の範囲を既存の赤字照合に渡し、照合後にだけ parts に置き換える。
-      if (parts.length) kept.push({ ...c, kind: 'text', before: '', after: outputText(c), paperImage: true, parts });
+      const settled = rows.flatMap(l => l.status !== 'different' ? strong(c, l) ? [{ box: l.found, v: !!l.vertical }] : [] : confirmed(c, l));
+      if (parts.length) kept.push({ ...c, kind: 'text', before: '', after: outputText(c), paperImage: true, parts, settled });
     }
     // 図版と赤以外の書き込みは、従来の区分で残す。
     for (const c of ch) {
@@ -9421,6 +9639,11 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         continue;
       }
       const item = evidence(c, hits, rs, ink);
+      //   1行だけの候補も、確かめられた字と変わった所を分けて持つ（赤字をどちらに結ぶかに使う）
+      if (hits.length === 1 && ((hits[0].status === 'different' && !hits[0].doubt) || local(hits[0]))) {
+        item.settled = confirmed(c, hits[0]);
+        item.spots = [...rs.flatMap(r => [...r.old, ...r.ink, ...(r.wide || []).map(x => paper(hits[0], x))]), ...weak(c, hits[0]).map(x => paper(hits[0], x)), ...ink];
+      }
       if (unit) { item.moveHits = hits; byMove.set(unit, item); }
       if (only) { item.lineOnly = true; lineParts.set(only, item); }
       kept.push(item);
@@ -9671,7 +9894,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     if (!digital && nref) {
       const page = PC.lineVerify.cropPage(await PC.pageText(nref.doc, nref.q), nref.crop);
       if (page.chars.some(c => page.items[c.it].bl != null || page.items[c.it].vert)) {
-        const scan = PC.gray(sp.O);
+        const scan = PC.dropRed(sp.W, sp.O, sp.core);
         verification = PC.lineVerify.verify({
           page, w: nw.w, h: nw.h, scan,
           render: PC.gray(nw), core: sp.core, matched, pairs, ot: sp.ot, nt: sp.nt,
@@ -9726,7 +9949,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const { w, h } = nw, rm = PC.morph(sp.pen, w, h, 'open', 2, 2);
     // 赤以外の書き込みだけの行は、赤字の指す先にしない(書き込みに重ねた赤字は「読み取れない赤字」になる)
     const hw = sp.hw || (sp.hw = sp.handwriting());
-    const { an, used } = PC.anchors(rm, w, h, sp.ol.filter(l => l.toks.length && !l.toks.every(k => hw.has(k))), sp.ot, sp.oblocks.filter(b => b.kind === 'image'));
+    const { rows, ghosts } = lostUnderRed(sp.ol.filter(l => l.toks.length && !l.toks.every(k => hw.has(k))), sp.ot, verification);
+    const { an, used } = PC.anchors(rm, w, h, rows, sp.ot, sp.oblocks.filter(b => b.kind === 'image'), PC.S, ghosts);
     // 修正後で赤く印刷されている字の範囲に収まる赤は、赤字ではなく「赤い文字そのものが変わった」可能性が高い
     // (修正前のPDFがないため、変わった赤い文字は印刷の赤と見分けられない)。指示どおりの変更とはみなさない
     const nred = PC.redMask(nw), zone = new Uint8Array(w * h);
@@ -9739,7 +9963,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const sc = PC.cc(PC.morph(rm, w, h, 'dilate', 5, 5), w, h), inZ = new Float64Array(sc.n), all = new Float64Array(sc.n);
     for (let k = 0; k < rm.length; k++) if (rm[k]) { const l = sc.lab[k]; all[l]++; if (zone[k]) inZ[l]++; }
     for (const a of an) { a.note = ''; a.printedLike = a.stroke > 0 && all[a.stroke] > 0 && inZ[a.stroke] >= 0.9 * all[a.stroke]; }
-    const res = { kind: 'scan', ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes: restBoxesOf(rm, used, w, h), left: W, right: nw, matched, w };
+    const res = { kind: 'scan', ot: sp.ot, ol: sp.ol, nt: sp.nt, nl: sp.nl, ch, im, an, notes: [], pairs, oc, nc, restBoxes: restBoxesOf(rm, used, w, h, rest => strokeEnds(rest, used, w, h, verification, an)), left: W, right: nw, matched, w };
     if (verification) res.verification = verification;
     if (window.__pcDebug) { res.sp = sp; res.removed = sp.removed.map(r => ({ oi: r.c.oi, nj: r.c.nj, obox: r.c.obox, nbox: r.c.nbox, why: r.why })); } else sp.release();
     return res;
@@ -12747,6 +12971,8 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
     const meets = (set, a, b) => { for (let k = a; k < b; k++) if (set.has(k)) return true; return false; };
     //   位置での結びつけ(注釈PDFのページ): マーカーの範囲が、変化の原稿側・成果物側の枠に重なる(3pt以内)。
     //   同じレイアウトなので、原稿の字のない所に引いたマーカー(「ここに注を入れる」など)も、成果物で入った字の位置で結べる
+    //   隣の字の枠と端が触れるだけのものは、その字の変化とみなさない
+    const onto = (p, q) => [0, 1].every(i => Math.min(p[i + 2], q[i + 2]) - Math.max(p[i], q[i]) >= .25 * Math.min(p[i + 2] - p[i], q[i + 2] - q[i]));
     const nearA = (a, c) => { const M = 3 * PC.S, del = c.kind === 'text' && c.before && !c.after; return (a.quads && a.quads.length ? a.quads : [a.box]).some(q => (c.obox && ov(q, c.obox, M)) || (!del && c.nbox && ov(q, c.nbox, M))); };
     const cen = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], dist = (a, c) => { const p = cen(a.box), q = cen((c.diff && c.diff.ob && c.diff.ob[0]) || c.obox || c.nbox); return Math.hypot(p[0] - q[0], p[1] - q[1]); };
     for (const d of P) {
@@ -12760,6 +12986,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           if (c.kind === 'text' && a.kind === 'tokens' && d.kind === 'annot' && c.fromText) m = nearA(a, c);
           else if (c.kind === 'text' && a.kind === 'tokens') {
             const [lo, hi] = c.oi; m = meets(a.toks, lo - (c.tag === 'layout' ? 1 : 0), Math.max(hi, lo + 1));
+            if (!m && a.ghosts?.length && c.tag !== 'layout') m = a.ghosts.some(g => (c.nbox && onto(c.nbox, g.out)) || (c.obox && onto(c.obox, g.box)));
             //   文字データの違い・字の入っただけの変化は、位置でも結ぶ(マーカーのすぐ後ろに字を足す指示など)
             if (!m && d.kind === 'annot' && c.tag !== 'layout' && (c.fromText || c.oi[0] === c.oi[1])) m = nearA(a, c);
           }
@@ -12777,6 +13004,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
           //   指示の所の描画がまったく同じ(a.still)なら、その指示はその所では反映されていない。文字データの裏づけのない変化は結びつけない
           if (m && a.still && !c.fromText && !c.txt) m = false;
           if (m && a.stillIn && c.kind !== 'text') m = false;
+          if (m && !c.parts && c.spots?.length && onSettled(a.box, c.settled, c.spots)) m = false;
           if (m && (a.printedLike || KEEP.test(a.note || ''))) { a.hit.push(c); continue; }
           if (m) { c.status = c.kind === 'text' ? 'A' : 'A_IMG'; c.anchor = a; c.anchors.push(a); a.hit.push(c); }
         }
@@ -13107,7 +13335,7 @@ PC.esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '
         if (d.notes.some(n => n.rule && ov(n.box, b))) { add(p + 1, 'G', b); continue; }
         const a = d.an.find(a => ov(b, a.box, 30));
         if (!a) { add(p + 1, 'F', b); continue; }
-        add(p + 1, 'F2', b);
+        add(p + 1, r.loose ? 'F' : 'F2', b);
         // 指示箇所の項目に、何に直すかの書き込みを添える
         const nb = noteBoxOf(r, a.box, d.w);
         if (nb) for (const f of F) if (f.page === p + 1 && f.anchorRef === a && !f.noteBox) f.noteBox = nb;

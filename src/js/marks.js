@@ -34,7 +34,7 @@
   };
 
   // 赤字から「どこを指しているか」を取り出す。引き出し線(行を突き抜けるだけの線・行間を走る線)は指示とみなさない
-  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S) => {
+  PC.anchors = (rm, W, H, lines, toks, iblocks, scale = PC.S, ghosts = []) => {
     const used = new Uint8Array(W * H), out = [];
     const center = t => [Math.floor((t.box[0] + t.box[2]) / 2), Math.floor((t.box[1] + t.box[3]) / 2)];
     const px = pt => Math.max(1, Math.round(pt * scale));
@@ -55,14 +55,18 @@
         const [x, y] = center(t), [l, top, r, bottom] = t.box;
         if (x >= box[0] && x < box[2] && y >= box[1] && y < box[3] && area >= 0.25 * (r - l) * (bottom - top)) targets.push({ x, y, k });
       });
+      ghosts.forEach(g => {   // 赤で消えた字の位置も、囲みの中の字として数える
+        const [x, y] = center(g), [l, top, r, bottom] = g.box;
+        if (x >= box[0] && x < box[2] && y >= box[1] && y < box[3] && area >= 0.25 * (r - l) * (bottom - top)) targets.push({ x, y, g });
+      });
       if (!targets.length && !iblocks.some(b => PC.ov(b.box, box))) continue;
       const hm = cv.Mat.zeros(H, W, cv.CV_8UC1); cv.drawContours(hm, cnts, i, new cv.Scalar(255), -1);
       const hole = PC.fromMat(hm); hm.delete();
       // 囲みの芯を拾う幅は通常のペン線幅を含む2.5ptまで。内側の文字から離れた線は囲みに含めない。
       const ring = morph(hole, W, H, 'dilate', windowOf(5), windowOf(5)), er = morph(hole, W, H, 'erode', windowOf(2.2), windowOf(2.2));
       for (let k = 0; k < ring.length; k++) ring[k] = ring[k] && !er[k] && rm[k] ? 255 : 0;
-      const inside = new Set(targets.filter(({ x, y }) => hole[y * W + x]).map(t => t.k));
-      if (inside.size) { out.push({ kind: 'tokens', toks: inside, how: '囲み', box }); for (let k = 0; k < ring.length; k++) if (ring[k]) used[k] = 255; }
+      const within = targets.filter(({ x, y }) => hole[y * W + x]), inside = new Set(within.filter(t => !t.g).map(t => t.k)), lost = within.filter(t => t.g).map(t => t.g);
+      if (within.length) { out.push({ kind: 'tokens', toks: inside, ghosts: lost, how: '囲み', box }); for (let k = 0; k < ring.length; k++) if (ring[k]) used[k] = 255; }
       let hn = 0; for (const v of hole) if (v) hn++;
       for (const b of iblocks) {
         let o = 0; for (let y = b.box[1]; y < b.box[3]; y++) for (let x = b.box[0]; x < b.box[2]; x++) if (hole[y * W + x]) o++;
@@ -98,20 +102,20 @@
         // 行の中央から外れた位置(字の上端・下端付近)を通る細い線は、取り消し線ではなく引き出し線とみなす
         const thin = v ? gxMax - gxMin + 1 : gyMax - gyMin + 1, midOff = v ? (gx.reduce((p, q) => p + q, 0) / gx.length - (x0 + x1) / 2) : (gy.reduce((p, q) => p + q, 0) / gy.length - (y0 + y1) / 2);
         if (thin <= 0.25 * h && cExt > h && Math.abs(midOff) > 0.2 * h) continue;
-        const hit = new Set(), tol = cExt <= 0.6 * h ? Math.floor(0.3 * h) : 0;
+        const hit = new Set(), lost = [], tol = cExt <= 0.6 * h ? Math.floor(0.3 * h) : 0;
         // 短い斜線(1〜2字を斜めに消す線)は、字の端をかすめても当たるよう、行の幅いっぱいで判定する
         const across = v ? gxMax - gxMin + 1 : gyMax - gyMin + 1, slash = across >= 0.5 * h && cExt <= 3 * h, lo = slash ? 0 : 0.2, hi = slash ? 1 : 0.8;
-        for (const k of l.toks) {
-          const [tx0, ty0, tx1, ty1] = toks[k].box; let r0, r1, c0, c1;
+        for (const k of [...l.toks, ...(l.ghosts || [])]) {
+          const g = typeof k === 'object', [tx0, ty0, tx1, ty1] = (g ? k : toks[k]).box; let r0, r1, c0, c1;
           if (v) { r0 = Math.max(0, ty0 - y0 - tol); r1 = ty1 - y0 + tol; c0 = Math.trunc(tx0 - xs0 + lo * (tx1 - tx0)); c1 = Math.trunc(tx0 - xs0 + hi * (tx1 - tx0)); }
           else { r0 = Math.trunc(lo * h); r1 = Math.trunc(hi * h); c0 = Math.max(0, tx0 - xs0 - tol); c1 = tx1 - xs0 + tol; }
           r1 = Math.min(r1, reg.h); c1 = Math.min(c1, reg.w); let cnt = 0;
           for (let y = r0; y < r1 && cnt < 3; y++) for (let x = Math.max(0, c0); x < c1; x++) if (cc.lab[y * reg.w + x] === j) cnt++;
-          if (cnt >= 3) hit.add(k);
+          if (cnt >= 3) { if (g) lost.push(k); else hit.add(k); }
         }
-        if (hit.size) {
+        if (hit.size || lost.length) {
           // 細い線は、同じ行で途切れた続きとまとめ、まとめて行のほぼ全長にわたれば引き出し線の可能性として示すため、行と長さを記録しておく
-          out.push({ kind: 'tokens', toks: hit, how: '取消線・書込み', box: [gxMin, gyMin, gxMax, gyMax], thin: thin <= 0.25 * h, li, vert: v, span: v ? y1 - y0 : x1 - x0, h });
+          out.push({ kind: 'tokens', toks: hit, ghosts: lost, how: '取消線・書込み', box: [gxMin, gyMin, gxMax, gyMax], thin: thin <= 0.25 * h, li, vert: v, span: v ? y1 - y0 : x1 - x0, h });
           for (let q = 0; q < gx.length; q++) used[gy[q] * W + gx[q]] = 255;
         }
       }
@@ -159,7 +163,7 @@
       }
       return res;
     };
-    for (const l of lines.filter(l => !l.vert)) {
+    for (const l of lines.filter(l => !l.vert && l.toks.length)) {
       const [x0, y0, x1, y1] = l.box, h = y1 - y0, xa = Math.max(0, x0 - h);   // 行頭・行末の挿入のため左右に1字分広げる
       const below = [y1 - Math.trunc(0.15 * h), y1 + Math.trunc(0.9 * h)], above = [Math.max(0, y0 - Math.trunc(0.9 * h)), y0 + Math.trunc(0.15 * h)];
       const rb = PC.sub(free, W, xa, below[0], x1 + h, below[1], H), found = apexes(rb.a, rb.w, rb.h, h).map(([ax, ay]) => [ax, below[0] + ay]);
