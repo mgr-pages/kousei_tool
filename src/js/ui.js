@@ -29,7 +29,9 @@
     { key: 'D2', label: '以下同様なら直す所（推定）', test: f => f.cat === 'D' && !!f.guess },
     { key: 'E', label: '文字だけ違う', test: f => f.cat === 'E', need: true },
     { key: 'J', label: '成果物だけで見つけた誤り（端の切れ端・かっこ・日付など）', test: f => f.cat === 'J' && f.level === 'need', need: true },
-    { key: 'A', label: '赤字どおり変わった（中身を確認）', test: f => f.cat === 'A' || f.cat === 'A_IMG' },
+    // 赤字の所に変化があるか、赤字に隠れて確かめられない所。直し忘れも混じるので「直った」と読める言い方をしない
+    //   (絞り込みの札は（）の前だけを出すので、要確認であることは（）の外に書く)
+    { key: 'A', label: '赤字あり・直ったか要確認（赤字と見比べる）', test: f => f.cat === 'A' || f.cat === 'A_IMG' },
     { key: 'K', label: '指示・書き込みの確認（人が判断）', test: f => f.cat === 'K' || f.cat === 'W' },
     { key: 'F', label: '読み取れない赤字', test: f => f.cat === 'F' },
     { key: 'C1', label: '全体・以下同様どおり', test: f => f.cat === 'C1' },
@@ -51,7 +53,7 @@
     ]],
     ['原稿と照合する', [
       ['instr', '赤字が直っているか（直っていない・ママ／イキ）', f => ['B', 'B2', 'M'].includes(f.cat)],
-      ['changed', '赤字どおり変わった所（中身・自動での確認）', f => f.cat === 'A' || f.cat === 'A_IMG'],
+      ['changed', '赤字あり・直ったか要確認の所（自動で確認したものを含む）', f => f.cat === 'A' || f.cat === 'A_IMG'],
       ['extra', '指示にない変更（赤字のない所の変化）', f => f.cat === 'C2' || f.cat === 'C3'],
       ['rule', '全体指示・以下同様の直し忘れ', f => f.cat === 'D' || f.cat === 'C1'],
       ['text', '原稿（ラフ・データ）と違う文字', f => f.cat === 'T' || f.cat === 'N'],
@@ -184,7 +186,7 @@
     if (f.cat === 'C2') return f.kind === 'layout' ? ['指示にない変更', '赤字がないのに、改行・段落が変わっています'] : ['指示にない変更', '赤字がないのに変わっています。意図した変更か確認'];
     if (f.cat === 'C3') return ['指示にない変更', '赤字がないのに、画像・色・位置が変わっています'];
     if (f.cat === 'E') return f.lint ? ['似た別の字？', `「${f.lint.c}」になっています。「${f.lint.want}」では？`] : ['文字だけ違う', '見た目は同じですが、文字データが違います（検索・テキストに影響）'];
-    if (f.cat === 'A' || f.cat === 'A_IMG') return ['赤字どおり変わった', f.cat === 'A_IMG' ? '画像・図版の中身を確認' : '指示どおりの中身か確認'];
+    if (f.cat === 'A' || f.cat === 'A_IMG') return ['直ったか要確認', `${f.cat === 'A_IMG' ? '画像・図版が' : ''}赤字どおりに直ったとは限りません（直し忘れのこともあります）。赤字の内容と成果物を見比べて確認`];
     if (f.cat === 'F') return ['読み取れない赤字', 'どの文字への指示か読み取れませんでした。赤字を読んで確認'];
     if (f.cat === 'T') { const del = (f.segs || []).some(x => x[0] === '-'), ins = (f.segs || []).some(x => x[0] === '+'); return ['原稿と違う', del && ins ? '原稿の文字と違います' : del ? '原稿の文字が成果物にありません' : '原稿にない字が入っています']; }
     if (f.cat === 'N') return ['原稿にない文字', '原稿にない文字が成果物にあります。意図した追加か確認'];
@@ -383,9 +385,12 @@
     if (f.ins) return `${f.ins[0]}｜${f.ins[1]}の間に挿入`;
     return geta(f.show || '');
   }
+  // 自動確認の結果の文。指示の文字は見つかっても、1字だけの指示などで「自動で確認済み」にしなかった項目(auto が ok でない)には、
+  //   確認済みと読める印を出さない(保存した結果を開いたときも同じ)
+  const checkOf = f => { const c = f.check || ''; return f.auto === 'ok' ? c : c.replace('（自動確認OK）', '・直ったかは要確認'); };
   const markOf = f => {   // 指示文(注釈のコメント)と、自動確認の結果
     if (!f.note) return '';
-    const c = f.check || '', cls = c.includes('OK') ? 'okc' : c.includes('見当たらない') || c.includes('されていない') ? 'ng' : '';
+    const c = checkOf(f), cls = c.includes('OK') ? 'okc' : c.includes('見当たらない') || c.includes('されていない') ? 'ng' : '';
     const res = c.includes('削除を確認') ? (c.includes('OK') ? '✔ 消えている' : c) : c.includes('OK') ? '✔ 成果物にある' : c.includes('見当たらない') ? '✖ 成果物に見当たらない' : c.includes('されていない') ? '✖ 削除されていない' : c ? c.replace(/（.*）/, '') : '';
     return `<div class="${f.cat === 'K' ? 'what' : 'meta'}">指示：「${esc(f.note)}」${res ? ` <span class="${cls}">${esc(res)}</span>` : ''}</div>`;
   };
@@ -1162,7 +1167,7 @@
     const rows = [['No.', 'ページ', '原稿のファイル', '原稿のページ', '成果物のファイル', '成果物のページ', '区分', '結論', 'すること', '違い（原稿→成果物）', '指示', '自動確認', '確認', 'メモ', '補足', '位置（原稿・200dpi）']];
     S.res.findings.filter(f => f.cat !== 'F2' && enabled(f)).sort(cmp).forEach((f, i) => {
       const v = S.verdict[f.id] || {}, pg = S.res.pages[f.page - 1], nq = pg.q, o = (srcOf(f.page) != null && PC.pageOf(S.res.markParts, srcOf(f.page))) || {}, n = (nq >= 0 && PC.pageOf(S.res.newParts, nq)) || {}, [title, todo] = verdictOf(f);
-      rows.push([i + 1, f.page, o.name, [(pg.label && pg.label.replace(o.name, '').trim()) || o.page, f.refs ? f.refs.join('・') : f.ref].filter(Boolean).join(' '), n.name, n.page, groupOf(f).need ? '直す必要がありそう' : groupOf(f).auto ? '自動で確認済み' : groupOf(f).minor ? '参考' : '確認だけ', title, todo, diffText(f) + (f.more ? `（同じ違い 全${f.more}か所）` : '') + (f.goneN ? `（ほか${f.goneN - 1}つ続けて成果物にない）` : ''), f.note, f.check, V[v.v] || '', v.memo || '', [f.how, f.oldSame || f.vsOld === 'same' ? '旧版と同じ' : f.vsOld === 'changed' && !f.fromOld ? '旧版から変わった' : ''].filter(Boolean).join('／'), f.box.join(' ')]);
+      rows.push([i + 1, f.page, o.name, [(pg.label && pg.label.replace(o.name, '').trim()) || o.page, f.refs ? f.refs.join('・') : f.ref].filter(Boolean).join(' '), n.name, n.page, groupOf(f).need ? '直す必要がありそう' : groupOf(f).auto ? '自動で確認済み' : groupOf(f).minor ? '参考' : '確認だけ', title, todo, diffText(f) + (f.more ? `（同じ違い 全${f.more}か所）` : '') + (f.goneN ? `（ほか${f.goneN - 1}つ続けて成果物にない）` : ''), f.note, checkOf(f), V[v.v] || '', v.memo || '', [f.how, f.oldSame || f.vsOld === 'same' ? '旧版と同じ' : f.vsOld === 'changed' && !f.fromOld ? '旧版から変わった' : ''].filter(Boolean).join('／'), f.box.join(' ')]);
     });
     const blob = new Blob(['﻿' + rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '校正結果.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
